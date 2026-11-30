@@ -114,7 +114,7 @@ class TranslationPerformanceTests(unittest.TestCase):
         with patch.dict('os.environ', {'TRANSLATION_CONCURRENCY': '2'}):
             with self.assertRaisesRegex(RuntimeError, 'failure'):
                 self.translate({'batch_size': 1}, failing)
-            self.assertCountEqual(calls, ['bad', 'good ⟦P1_0⟧'])
+            self.assertCountEqual(calls, ['bad', 'good {0}'])
             self.assertFalse(self.output.exists())
             resumed = []
 
@@ -151,7 +151,7 @@ class TranslationPerformanceTests(unittest.TestCase):
 
         result = self.translate({'use_exact_memory': True}, provider, resources)
         self.assertEqual(result['memory_rows'], 1)
-        self.assertCountEqual(seen, ['world', 'broken ⟦P2_0⟧'])
+        self.assertCountEqual(seen, ['world', 'broken {0}'])
         seen.clear()
         result = self.translate({'use_exact_memory': True, 'custom_instructions': 'formal'}, provider, resources)
         self.assertEqual(result['memory_rows'], 0)
@@ -189,12 +189,12 @@ class TranslationPerformanceTests(unittest.TestCase):
         first = book.active
         first.title = 'first'
         first.append(['source', 'context', 'target'])
-        first.append(['Open {0}', 'verb', 'old'])
+        first.append([' Open {0} ', 'verb', 'old'])
         first.append(['', '', 'keep'])
         second = book.create_sheet('second')
         second.append(['source', 'context', 'target'])
-        second.append(['Open {0}', 'verb', 'old'])
-        second.append(['Open {0}', 'adjective', 'old'])
+        second.append([' Open {0} ', 'verb', 'old'])
+        second.append([' Open {0} ', 'adjective', 'old'])
         book.save(source)
         book.close()
         mappings = {name: {'source': 'source', 'context': 'context', 'target': 'target'}
@@ -203,16 +203,17 @@ class TranslationPerformanceTests(unittest.TestCase):
 
         def provider(rows, *_):
             seen.extend(rows)
-            return [{'row_id': i, 'translated_text': f'{context} ⟦P{i}_0⟧'} for i, _, context in rows]
+            return [{'row_id': i, 'translated_text': f' {context} {{0}} '} for i, _, context in rows]
 
         result = translate_file(source, output, 'direct', 'english', mappings, {}, provider=provider)
         self.assertEqual((result['rows'], result['unique_rows'], len(seen)), (3, 2, 2))
+        self.assertEqual({text for _, text, _ in seen}, {' Open {0} '})
         book = load_workbook(output)
         try:
-            self.assertEqual(book['first']['C2'].value, 'verb {0}')
+            self.assertEqual(book['first']['C2'].value, ' verb {0} ')
             self.assertEqual(book['first']['C3'].value, 'keep')
-            self.assertEqual(book['second']['C2'].value, 'verb {0}')
-            self.assertEqual(book['second']['C3'].value, 'adjective {0}')
+            self.assertEqual(book['second']['C2'].value, ' verb {0} ')
+            self.assertEqual(book['second']['C3'].value, ' adjective {0} ')
         finally:
             book.close()
 

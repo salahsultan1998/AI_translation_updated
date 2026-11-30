@@ -59,83 +59,112 @@ class TranslationRepairTests(unittest.TestCase):
             raise AssertionError('Source rows missing from model request')
         return json.JSONDecoder().raw_decode(body)[0]
 
-    def test_unrequested_markup_is_removed_without_rewording_or_another_call(self):
+    def test_invented_or_altered_markup_triggers_a_model_retry(self):
+        cases = [
+            ('领取 {count} 枚金币', '<b>Claim {count} coins!</b>', 'Claim {count} coins!'),
+            ('<b>领取 {count} 枚金币</b>', '<b>Claim {count} coins!</i>', '<b>Claim {count} coins!</b>'),
+        ]
+        for source, invalid, expected in cases:
+            with self.subTest(source=source):
+                def draft(data):
+                    [row] = self.source_rows(data)
+                    self.assertEqual(row['source_text'], source)
+                    return self.reply((row['row_id'], invalid))
+
+                def repair(data):
+                    [row] = self.source_rows(data)
+                    self.assertEqual(row['source_text'], source)
+                    self.assertEqual(row['draft_text'], invalid)
+                    self.assertTrue(row['issue'])
+                    return self.reply((row['row_id'], expected))
+
+                post = self.mock_model(draft, repair)
+                result = translation.translate_rows([(14, source, '')], 'direct', 'english', {})
+                self.assertEqual(result, {14: expected})
+                self.assertEqual(post.call_count, 2)
+
+    def test_arabic_receives_raw_tags_and_can_reorder_indexed_arguments(self):
+        source = '<b>从{0}前往S{1}服</b>'
+        expected = '<b>انتقل إلى الخادم S{1} من {0}</b>'
+
         def draft(data):
             [row] = self.source_rows(data)
-            marker = row['source_text'].removeprefix('领取 ').removesuffix(' 枚金币')
-            self.assertNotEqual(marker, '{count}')
-            return self.reply((row['row_id'], f'<b>Claim {marker} coins now!</b>'))
+            self.assertEqual(row['source_text'], source)
+            return self.reply((row['row_id'], expected))
 
         post = self.mock_model(draft)
-        result = translation.translate_rows([(14, '领取 {count} 枚金币', '')], 'direct', 'english', {})
-        self.assertEqual(result, {14: 'Claim {count} coins now!'})
+        result = translation.translate_rows([(0, source, '')], 'direct', 'arabic', {})
+        self.assertEqual(result, {0: expected})
         self.assertEqual(post.call_count, 1)
 
-    def test_arabic_can_reorder_indexed_arguments_without_repair(self):
-        def draft(data):
-            [row] = self.source_rows(data)
-            sender, recipient = row['source_text'].removeprefix('赠送: ').split(' 给 ')
-            self.assertNotEqual((sender, recipient), ('{0}', '{1}'))
-            self.assertNotEqual(sender, recipient)
-            return self.reply((row['row_id'], f'إلى {recipient} من {sender}'))
-
-        post = self.mock_model(draft)
-        result = translation.translate_rows([(0, '赠送: {0} 给 {1}', '')], 'direct', 'arabic', {})
-        self.assertEqual(result, {0: 'إلى {1} من {0}'})
-        self.assertEqual(post.call_count, 1)
-
-    def test_only_failed_rows_are_repaired_using_original_draft_and_terms(self):
-        marker = None
+    def test_only_failed_rows_are_retranslated_using_original_draft_and_terms(self):
+        source = '领取 <b>{count}</b> 枚金币'
+        invalid = 'Claim coins'
+        expected = ' Claim your <b>{count}</b> coins. '
 
         def draft(data):
-            nonlocal marker
             failed, good = self.source_rows(data)
             self.assertEqual(data['model'], 'test-primary')
             self.assertEqual([failed['row_id'], good['row_id']], [4, 8])
-            marker = failed['source_text'].removeprefix('领取 ').removesuffix(' 枚金币')
-            self.assertNotEqual(marker, '{count}')
-            self.assertIn('领取 : Claim', data['messages'][1]['content'])
-            return self.reply((8, 'Back to lobby.'), (4, 'Claim coins'))
+            self.assertEqual((failed['source_text'], failed['context']), (source, 'Award button'))
+            self.assertIn('[rows 4] 领取 : Claim', data['messages'][1]['content'])
+            self.assertIn('[rows 8] 返回 : Back', data['messages'][1]['content'])
+            return self.reply((8, 'Back to lobby.'), (4, invalid))
 
         def repair(data):
             [row] = self.source_rows(data)
             self.assertEqual(data['model'], 'test-repair')
-            self.assertEqual((row['row_id'], row['context'], row['draft_text']), (4, 'Award button', 'Claim coins'))
+            self.assertEqual((row['row_id'], row['source_text'], row['context'], row['draft_text']),
+                             (4, source, 'Award button', invalid))
             self.assertTrue(row['issue'])
             prompt = data['messages'][1]['content']
             self.assertIn('[rows 4] 领取 : Claim', prompt)
             self.assertNotIn('返回 : Back', prompt)
-            return self.reply((4, f'Claim {marker} coins'))
+            return self.reply((4, expected))
 
         post = self.mock_model(draft, repair)
         with patch.object(translation, '_resources', return_value=({'领取': 'Claim', '返回': 'Back'}, {}, {})):
             result = translation.translate_rows(
-                [(4, '领取 {count} 枚金币', 'Award button'), (8, '返回大厅', 'Menu')],
+                [(4, source, 'Award button'), (8, '返回大厅', 'Menu')],
                 'direct', 'english', {},
             )
-        self.assertEqual(result, {4: 'Claim {count} coins', 8: 'Back to lobby.'})
+        self.assertEqual(result, {4: expected, 8: 'Back to lobby.'})
         self.assertEqual(post.call_count, 2)
 
-    def test_two_identical_positional_arguments_cannot_silently_swap(self):
-        markers = []
+    def test_distinct_positional_arguments_keep_their_order(self):
+        source = '为 %s 赠送 %d 枚金币'
+        invalid = 'Send %d coins to %s'
+        expected = '%s gets %d coins'
 
         def draft(data):
             [row] = self.source_rows(data)
-            markers.extend(row['source_text'].removeprefix('从 ').split(' 向 '))
-            self.assertEqual(len(markers), 2)
-            self.assertNotEqual(markers[0], markers[1])
-            return self.reply((row['row_id'], f'From {markers[1]} to {markers[0]}'))
+            self.assertEqual(row['source_text'], source)
+            return self.reply((row['row_id'], invalid))
 
         def repair(data):
             [row] = self.source_rows(data)
-            self.assertEqual(row['draft_text'], f'From {markers[1]} to {markers[0]}')
-            self.assertTrue(row['issue'])
-            return self.reply((row['row_id'], f'From {markers[0]} to {markers[1]}'))
+            self.assertEqual(row['source_text'], source)
+            self.assertEqual(row['draft_text'], invalid)
+            self.assertIn('顺序', row['issue'])
+            return self.reply((row['row_id'], expected))
 
         post = self.mock_model(draft, repair)
-        result = translation.translate_rows([(0, '从 %s 向 %s', '')], 'direct', 'english', {})
-        self.assertEqual(result, {0: 'From %s to %s'})
+        result = translation.translate_rows([(0, source, '')], 'direct', 'english', {})
+        self.assertEqual(result, {0: expected})
         self.assertEqual(post.call_count, 2)
+
+    def test_identical_positional_arguments_are_both_sent_as_literal_text(self):
+        source = '从 %s 向 %s'
+
+        def draft(data):
+            [row] = self.source_rows(data)
+            self.assertEqual(row['source_text'], source)
+            return self.reply((row['row_id'], 'From %s to %s'))
+
+        post = self.mock_model(draft)
+        self.assertEqual(translation.translate_rows([(0, source, '')], 'direct', 'english', {}),
+                         {0: 'From %s to %s'})
+        self.assertEqual(post.call_count, 1)
 
     def test_missing_or_duplicate_model_rows_are_repaired_on_their_own(self):
         rows = [(2, '返回大厅', ''), (7, '领取奖励', '')]
@@ -203,8 +232,8 @@ class TranslationRepairTests(unittest.TestCase):
         def resumed(data):
             [row] = self.source_rows(data)
             self.assertEqual(row['row_id'], 1)
-            marker = row['source_text'].removeprefix('领取 ').removesuffix(' 枚金币')
-            return self.reply((row['row_id'], f'Claim {marker} coins'))
+            self.assertEqual(row['source_text'], '领取 {count} 枚金币')
+            return self.reply((row['row_id'], 'Claim {count} coins'))
 
         post = self.mock_model(
             lambda data: self.reply((0, 'Back to lobby'), (1, 'Claim coins')),
@@ -222,24 +251,24 @@ class TranslationRepairTests(unittest.TestCase):
             self.assertEqual([row['target'] for row in csv.DictReader(handle)],
                              ['Back to lobby', 'Claim {count} coins'])
 
-    def test_a_repair_cannot_rewrite_the_draft_or_return_it_to_the_api(self):
-        marker = None
+    def test_a_repair_with_a_changed_placeholder_blocks_api_results(self):
+        source = '领取 {count} 枚金币'
 
         def draft(data):
-            nonlocal marker
             [row] = self.source_rows(data)
-            marker = row['source_text'].removeprefix('领取 ').removesuffix(' 枚金币')
+            self.assertEqual(row['source_text'], source)
             return self.reply((row['row_id'], 'Claim coins'))
 
         def repair(data):
             [row] = self.source_rows(data)
-            return self.reply((row['row_id'], f'Collect {marker} tokens'))
+            self.assertEqual(row['source_text'], source)
+            return self.reply((row['row_id'], 'Collect {coins} tokens'))
 
         post = self.mock_model(draft, repair)
         with TestClient(http_api.app) as api:
             result = api.post('/v1/translate', headers={'X-API-Key': 'test-api-key'}, json={
                 'game_id': 'direct', 'target_language': 'english',
-                'texts': [{'id': 'entry', 'source_text': '领取 {count} 枚金币'}],
+                'texts': [{'id': 'entry', 'source_text': source}],
             })
         self.assertEqual(result.status_code, 502)
         self.assertRegex(result.json()['detail'], r'第\s*1\s*行')
@@ -262,17 +291,15 @@ class TranslationRepairTests(unittest.TestCase):
         self.assertEqual(post.call_count, 1)
 
     def test_flask_and_fastapi_return_the_same_checked_text(self):
-        expected = '\r\n\tPlayer {name}\n\t'
+        source = {'id': 'entry', 'source_text': ' \r\n\t<i>玩家 {name}</i>\n\t '}
+        expected = ' \r\n\t<i>Player {name}</i>\n\t '
 
         def draft(data):
             [row] = self.source_rows(data)
-            before, after = row['source_text'].split('玩家 ')
-            self.assertRegex(before, r'^(?:⟦P0_[0-9]+⟧){2}$')
-            self.assertRegex(after, r'^(?:⟦P0_[0-9]+⟧){3}$')
-            return self.reply((row['row_id'], f'<i>{before}Player {after}</i>'))
+            self.assertEqual(row['source_text'], source['source_text'])
+            return self.reply((row['row_id'], expected))
 
         post = self.mock_model(draft, draft)
-        source = {'id': 'entry', 'source_text': ' \r\n\t玩家 {name}\n\t '}
         blank = {'id': 'blank', 'source_text': '\t \r\n'}
         with TestClient(http_api.app) as api:
             result = api.post('/v1/translate', headers={'X-API-Key': 'test-api-key'}, json={
@@ -310,17 +337,15 @@ class TranslationRepairTests(unittest.TestCase):
         def draft(data):
             [row] = self.source_rows(data)
             self.assertEqual(row['row_id'], 1)
-            before, after = row['source_text'].split('领取')
-            self.assertRegex(before, r'^⟦P1_[0-9]+⟧$')
-            self.assertRegex(after, r'^⟦P1_[0-9]+⟧$')
-            return self.reply((1, f'{before}Claim{after}'))
+            self.assertEqual(row['source_text'], ' \t领取\n ')
+            return self.reply((1, ' \tClaim\n '))
 
         post = self.mock_model(draft)
         translation.translate_file(source, output, 'direct', 'english', mappings, {})
         result = load_workbook(output, read_only=True)
         try:
             self.assertEqual(result.active['B2'].value, 'existing')
-            self.assertEqual(result.active['B3'].value, '\tClaim\n')
+            self.assertEqual(result.active['B3'].value, ' \tClaim\n ')
         finally:
             result.close()
         self.assertEqual(post.call_count, 1)

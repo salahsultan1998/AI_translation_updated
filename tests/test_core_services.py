@@ -197,7 +197,7 @@ class SpreadsheetTranslationTests(unittest.TestCase):
             return {'英雄': {'target': 'Hero', 'note': '专用名词'}}, {}, 'Game tone'
         def provider(rows, system, language, context, settings):
             received.append((system, context, settings['instructions']))
-            return [{'row_id':rows[0][0], 'translated_text':'Hero ⟦P0_0⟧'}]
+            return [{'row_id':rows[0][0], 'translated_text':'Hero {0}'}]
         translate_file(source, output, 's06', 'english', {CSV_SHEET:{'source':'source','target':'target'}}, {'instructions': 'S06 English instructions'},
                        provider=provider, resource_loader=resources)
         self.assertNotIn('GAME TONE', received[0][1])

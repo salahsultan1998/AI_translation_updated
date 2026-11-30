@@ -151,8 +151,8 @@ class RetryApiTests(unittest.TestCase):
         self.assertEqual(created.status_code, 202)
         job_id = created.get_json()['id']
         sent_before, sent_after = [], []
-        first = '第一行 ⟦P0_0⟧'
-        second = '第二行 ⟦P1_0⟧'
+        first = '第一行 {0}'
+        second = '第二行 {1}'
 
         def initial_provider(rows, *_):
             self.assertEqual(len(rows), 1)
@@ -162,13 +162,13 @@ class RetryApiTests(unittest.TestCase):
                 if isinstance(failure, Exception):
                     raise failure
                 return failure
-            return [{'row_id': row_id, 'translated_text': 'First ⟦P0_0⟧'}]
+            return [{'row_id': row_id, 'translated_text': 'First {0}'}]
 
         def resumed_provider(rows, *_):
             self.assertEqual(len(rows), 1)
             row_id, source, _ = rows[0]
             sent_after.append(source)
-            return [{'row_id': row_id, 'translated_text': {second: 'Second ⟦P1_0⟧', '第三行': 'Third'}[source]}]
+            return [{'row_id': row_id, 'translated_text': {second: 'Second {1}', '第三行': 'Third'}[source]}]
 
         with patch.dict('os.environ', {'TRANSLATION_CONCURRENCY': '1'}):
             process_one(self.store, lambda *args: translate_file(*args, provider=initial_provider))

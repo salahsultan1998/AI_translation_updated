@@ -113,6 +113,14 @@ class KnowledgeStore:
         return self._rpc('knowledge_list', p_query=query, p_scene=scene, p_status=status,
                          p_offset=offset, p_limit=limit)
 
+    def export_snapshot(self):
+        try:
+            return self._rpc('knowledge_export_snapshot')
+        except APIError as exc:
+            if exc.code == 'PT403':
+                raise KnowledgeError('你没有此项目知识库的访问权限。', 403) from exc
+            raise
+
     def snapshot_rows(self, *, active_only=False, settings=None):
         rows = []
         while True:

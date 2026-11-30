@@ -49,6 +49,15 @@ class TranslationApiTests(unittest.TestCase):
                      'status': 'active'}
         self.reference_reads = 0
         self.glossary_member = [{'can_edit': True}]
+        self.export_snapshots = {
+            'terms': {'version': 'v42', 'updated_at': '2026-11-30T04:00:00+00:00', 'entries': [
+                {'source': '领取', 'target': 'Claim', 'scene': '', 'note': ''},
+                {'source': '领取', 'target': 'Collect', 'scene': '奖励', 'note': ''},
+            ]},
+            'memory': {'version': 'v12', 'updated_at': '2026-11-30T05:00:00+00:00', 'entries': [
+                {'source': '奖励已领取', 'target': 'Reward claimed', 'scene': '奖励', 'note': '', 'string_key': 'reward.claimed'},
+            ]},
+        }
         self.api = self.enterContext(TestClient(http_api.app))
         self.web = create_app({'TESTING': True, 'SECRET_KEY': 'test', 'STORAGE_ROOT': storage})
         self.browser = self.web.test_client()
@@ -61,7 +70,8 @@ class TranslationApiTests(unittest.TestCase):
 
         def model(rows, prompt, language, references, settings):
             self.calls.append((prompt, language, references))
-            return [{'row_id': row_id, 'translated_text': f'Claim ⟦P{row_id}_0⟧'}
+            self.assertEqual({source for _, source, _ in rows}, {' 领取{1} '})
+            return [{'row_id': row_id, 'translated_text': ' Claim {1} '}
                     for row_id, _, _ in rows]
 
         self.enterContext(patch.object(translation, '_call_model', side_effect=model))
@@ -83,24 +93,11 @@ class TranslationApiTests(unittest.TestCase):
                              ('s06', 'english', 'terms', 'edit'))
             self.term.update(data['p_rows'][0])
             return httpx.Response(200, json=1)
+        if path == '/rpc/knowledge_export_snapshot':
+            data = json.loads(request.content)
+            self.assertEqual((data['p_game'], data['p_language']), ('s06', 'english'))
+            return httpx.Response(200, json=self.export_snapshots[data['p_kind']])
         self.assertEqual(path, '/knowledge_entries')
-        if 'kind' in request.url.params:
-            self.assertEqual(request.url.params['status'], 'eq.active')
-        if request.url.params.get('kind') == 'eq.memory':
-            self.assertEqual(request.url.params['game_id'], 'eq.s06')
-            self.assertEqual(request.url.params['target_language'], 'eq.english')
-            return httpx.Response(200, json=[] if request.url.params.get('id') else [
-                {**self.term, 'kind': 'memory', 'source': '奖励已领取', 'target': 'Reward claimed',
-                 'scene': '奖励', 'string_key': 'reward.claimed'},
-            ])
-        if request.url.params.get('kind') == 'eq.terms':
-            self.assertEqual(request.url.params['game_id'], 'eq.s06')
-            self.assertEqual(request.url.params['target_language'], 'eq.english')
-            cursor = request.url.params.get('id')
-            if cursor == 'gt.' + self.term['id']:
-                return httpx.Response(200, json=[{**self.term, 'id': '20000000-0000-0000-0000-000000000002',
-                                                  'target': 'Collect', 'scene': '奖励'}])
-            return httpx.Response(200, json=[] if cursor else [self.term])
         if request.url.params.get('offset') in (None, '0'):
             self.reference_reads += 1
             return httpx.Response(200, json=[self.term])
@@ -112,10 +109,13 @@ class TranslationApiTests(unittest.TestCase):
         url = '/v1/glossary'
         response = self.api.post(url, headers={'X-API-Key': 'test-key'}, json=body)
         self.assertEqual(response.status_code, 200, response.text)
-        self.assertEqual(response.json(), {'game_id': 's06', 'target_language': 'english', 'count': 2, 'terms': [
-            {'source': '领取', 'target': 'Claim', 'scene': '', 'note': ''},
-            {'source': '领取', 'target': 'Collect', 'scene': '奖励', 'note': ''},
-        ]})
+        self.assertEqual(response.json(), {
+            'game_id': 's06', 'target_language': 'english', 'count': 2,
+            'version': 'v42', 'updated_at': '2026-11-30T04:00:00+00:00', 'terms': [
+                {'source': '领取', 'target': 'Claim', 'scene': '', 'note': ''},
+                {'source': '领取', 'target': 'Collect', 'scene': '奖励', 'note': ''},
+            ],
+        })
         self.assertEqual(self.calls, [])
         self.assertEqual(self.api.post(url, json=body).status_code, 401)
         self.glossary_member = []
@@ -128,9 +128,12 @@ class TranslationApiTests(unittest.TestCase):
         self.glossary_member = [{'can_edit': False}]
         response = self.api.post(url, headers=headers, json=body)
         self.assertEqual(response.status_code, 200, response.text)
-        self.assertEqual(response.json(), {'game_id': 's06', 'target_language': 'english', 'count': 1, 'history': [
-            {'source': '奖励已领取', 'target': 'Reward claimed', 'scene': '奖励', 'note': '', 'string_key': 'reward.claimed'},
-        ]})
+        self.assertEqual(response.json(), {
+            'game_id': 's06', 'target_language': 'english', 'count': 1,
+            'version': 'v12', 'updated_at': '2026-11-30T05:00:00+00:00', 'history': [
+                {'source': '奖励已领取', 'target': 'Reward claimed', 'scene': '奖励', 'note': '', 'string_key': 'reward.claimed'},
+            ],
+        })
         self.assertEqual(self.calls, [])
         self.assertEqual(self.api.post(url, json=body).status_code, 401)
         self.glossary_member = []
@@ -143,11 +146,11 @@ class TranslationApiTests(unittest.TestCase):
         })
 
     def test_api_preserves_old_contract_and_uses_latest_web_configuration(self):
-        row = {'id': 'svn_12', 'source_text': '领取{1}', 'context': 'Button'}
+        row = {'id': 'svn_12', 'source_text': ' 领取{1} ', 'context': 'Button'}
         response = self.translate(row)
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()['translations'][0], {
-            **row, 'translated_text': 'Claim {1}', 'issues': [],
+            **row, 'translated_text': ' Claim {1} ', 'issues': [],
         })
         self.assertEqual(self.calls[-1][:2], ('Old prompt', 'English'))
         self.assertIn('领取 : Claim', self.calls[-1][2])

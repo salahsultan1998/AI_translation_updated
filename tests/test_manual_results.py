@@ -24,7 +24,7 @@ class ManualResultTests(unittest.TestCase):
     def translator(*args):
         return translate_file(*args, provider=lambda batch, *_: [
             {'row_id': row_id, 'translated_text': (
-                f'翻译 {row_id}⟦P{row_id}_0⟧第二列⟦P{row_id}_1⟧下一行'
+                f'翻译 {row_id}\n第二列\t下一行'
                 if '带制表符' in source else f'翻译 {row_id}'
             )}
             for row_id, source, _ in batch

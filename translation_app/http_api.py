@@ -112,7 +112,7 @@ def _translate(request, api_key, authorization, cancelled):
     try:
         project, language = _selection(request.game_id, request.target_language)
         settings.update(translation_settings(request.model_dump(exclude={'texts'})))
-        rows = [(index, item.source_text.strip(' '), (item.context or '').strip())
+        rows = [(index, item.source_text, (item.context or '').strip())
                 for index, item in enumerate(request.texts) if item.source_text.strip()]
         if not rows:
             raise ValueError('没有可翻译的源文本')
@@ -155,14 +155,12 @@ def _knowledge_export(request, api_key, authorization, cancelled, kind):
     store = KnowledgeStore(database, project['database_id'].strip().lower(),
                            language['database_name'].strip().lower(), kind, editable=editable)
     store.require_access()
-    fields = ('source', 'target', 'scene', 'note')
-    key = 'terms'
-    if kind == 'memory':
-        fields += ('string_key',)
-        key = 'history'
-    entries = [{field: row[field] for field in fields}
-               for row in store.snapshot_rows(active_only=True, settings=settings)]
-    return {'game_id': project_id, 'target_language': language_id, 'count': len(entries), key: entries}
+    check_cancelled(settings)
+    snapshot = store.export_snapshot()
+    entries = snapshot['entries']
+    key = 'history' if kind == 'memory' else 'terms'
+    return {'game_id': project_id, 'target_language': language_id, 'count': len(entries), key: entries,
+            'version': snapshot['version'], 'updated_at': snapshot['updated_at']}
 
 
 async def _export_knowledge(request, x_api_key, authorization, kind):

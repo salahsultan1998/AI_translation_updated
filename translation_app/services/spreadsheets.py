@@ -215,7 +215,7 @@ def has_mapped_rows(path, mappings):
 
 
 def read_mapped_rows(path, mappings):
-    """Read nonblank rows and keep leading or trailing line breaks and tabs in the source."""
+    """Read nonblank rows without trimming their source text."""
     path = Path(path)
     if not isinstance(mappings, dict) or not mappings:
         raise ValueError("请选择至少一个工作表")
@@ -229,7 +229,7 @@ def read_mapped_rows(path, mappings):
                 return _display(row[index]) if index is not None and index < len(row) else ""
             values = []
             for i, row in rows:
-                source = read_value(row, source_idx).strip(' ')
+                source = read_value(row, source_idx)
                 if source.strip():
                     values.append((i, source, read_value(row, context_idx).strip()))
             result[CSV_SHEET] = values
@@ -252,7 +252,7 @@ def read_mapped_rows(path, mappings):
                 _check_count(total)
                 if len(row) > MAX_COLUMNS:
                     raise ValueError(f"文件列数不可超过 {MAX_COLUMNS} 列")
-                source = _display(row[source_idx] if source_idx < len(row) else None).strip(' ')
+                source = _display(row[source_idx] if source_idx < len(row) else None)
                 context = _display(row[context_idx] if context_idx is not None and context_idx < len(row) else None).strip()
                 if source.strip():
                     values.append((i, source, context))
