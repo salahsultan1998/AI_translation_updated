@@ -327,9 +327,10 @@ window.createManualGrid = function (body, {showError, showNotice, labels = ['原
         const original = snapshot[index];
         const row = original && byId.get(original.id);
         if (!row || editing?.cell === row.cells[3] || value(row.cells[1]) !== original.source_text ||
-            value(row.cells[2]) !== original.context || value(row.cells[3]) !== original.translated_text) {
+            value(row.cells[2]) !== original.context || (value(row.cells[3]) !== original.translated_text &&
+            value(row.cells[3]) !== result.translated_text)) {
           skipped++;
-        } else write(row.cells[3], result.translated_text);
+        } else if (value(row.cells[3]) !== result.translated_text) write(row.cells[3], result.translated_text);
       }
       return skipped;
     }

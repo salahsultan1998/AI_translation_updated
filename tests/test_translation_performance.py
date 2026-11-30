@@ -175,13 +175,14 @@ class TranslationPerformanceTests(unittest.TestCase):
         self.assertGreater(result['batches'], 1)
         self.assertEqual(sum(lengths), 4)
 
-    def test_oversized_single_row_fails_before_model_request(self):
+    def test_oversized_single_row_is_reported_without_model_request(self):
         self.write([('字' * 1000, '', '')])
         with patch.dict('os.environ', {'TRANSLATION_OUTPUT_TOKEN_BUDGET': '256'}), \
              patch.object(self, 'provider', side_effect=AssertionError('should not call')):
-            with self.assertRaisesRegex(ValueError, 'Token 预算'):
-                self.translate()
-        self.assertFalse(self.output.exists())
+            result = self.translate()
+        self.assertEqual((result['translated_rows'], result['failed_rows'], result['batches']), (0, 1, 0))
+        self.assertTrue(self.output.exists())
+        self.assertIn('Token 预算', self.output.with_suffix('.errors.csv').read_text(encoding='utf-8-sig'))
 
     def test_cross_sheet_dedup_preserves_context_and_original_positions(self):
         source, output = self.root / 'in.xlsx', self.root / 'out.xlsx'
@@ -246,7 +247,7 @@ class TranslationPerformanceTests(unittest.TestCase):
         self.assertEqual(result['concurrency'], 1)
         self.assertEqual(events, ['context', 'request'] * 3)
 
-    def test_late_budget_failure_preserves_already_sent_success(self):
+    def test_oversized_row_is_skipped_without_discarding_already_sent_success(self):
         self.write([('short', '', ''), ('字' * 500, '', '')])
         sent = threading.Event()
         build = _ContextIndex.build
@@ -264,9 +265,9 @@ class TranslationPerformanceTests(unittest.TestCase):
         with patch.dict('os.environ', {'TRANSLATION_CONCURRENCY': '2',
                                        'TRANSLATION_OUTPUT_TOKEN_BUDGET': '256'}), \
              patch.object(_ContextIndex, 'build', track):
-            with self.assertRaisesRegex(ValueError, 'Token 预算'):
-                self.translate({'batch_size': 1}, provider)
-        self.assertFalse(self.output.exists())
+            result = self.translate({'batch_size': 1}, provider)
+        self.assertEqual((result['translated_rows'], result['failed_rows']), (1, 1))
+        self.assertIn('Token 预算', self.output.with_suffix('.errors.csv').read_text(encoding='utf-8-sig'))
         with patch.dict('os.environ', {'TRANSLATION_OUTPUT_TOKEN_BUDGET': '4000'}):
             result = self.translate({'batch_size': 1})
         self.assertEqual(result['restored_rows'], 1)

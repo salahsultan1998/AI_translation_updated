@@ -87,6 +87,7 @@ class JobStore:
         if status in {'running', 'cancelling'} and row['lease_until'] is not None and row['lease_until'] < time.time():
             status, message = 'interrupted', '处理已中断，可继续未完成的翻译。'
         mappings = json.loads(row['mappings'])
+        summary = json.loads(row['summary']) if row['summary'] else None
         mapping = mappings.get('CSV_Sheet', {})
         input_mode = 'manual' if isinstance(mapping, dict) and mapping.get('_manual_entry') is True else 'file'
         return {"id": row["id"], "project_id": row["project_id"],
@@ -96,9 +97,10 @@ class JobStore:
                 "status": status, "completed": row["completed"],
                 "total": row["total"], "message": message,
                 "worker_online": worker_available,
-                "summary": json.loads(row["summary"]) if row["summary"] else None,
+                "summary": summary,
                 "started_at": row['started_at'], "queue_seconds": row['queue_seconds'],
-                "can_retry": status in {'failed', 'interrupted', 'cancelled'},
+                "can_retry": status in {'failed', 'interrupted', 'cancelled'} or (
+                    status == 'completed' and bool((summary or {}).get('retryable_rows'))),
                 "can_cancel": status in {'queued', 'running'},
                 "created_at": row["created_at"], "updated_at": row["updated_at"]}
 
@@ -159,7 +161,7 @@ class JobStore:
         return self.get(owner_id, job_id)
 
     def retry(self, owner_id: str, job_id: str, access_token=None) -> dict | None:
-        """Explicitly resume one failed job; validated checkpoints remain private."""
+        """Resume unfinished rows using the job's private validated checkpoint."""
         folder = self._directory(job_id)
         now = time.time()
         with self._connect() as db:
@@ -168,8 +170,10 @@ class JobStore:
             if not row:
                 return None
             expired = row['status'] in {'running', 'cancelling'} and row['lease_until'] is not None and row['lease_until'] < now
-            if row['status'] not in {'failed', 'interrupted', 'cancelled'} and not expired:
-                raise ValueError('只有失败、中断或已停止的任务可以继续')
+            partial = (row['status'] == 'completed' and row['summary']
+                       and json.loads(row['summary']).get('retryable_rows'))
+            if row['status'] not in {'failed', 'interrupted', 'cancelled'} and not (expired or partial):
+                raise ValueError('只有失败、中断、已停止或有可重翻行的任务可以继续')
             active = db.execute("SELECT count(*) FROM jobs WHERE owner_id=? AND id<>? "
                                 "AND (status='queued' OR (status IN ('running','cancelling') AND lease_until>=?))",
                                 (owner_id, job_id, now)).fetchone()[0]
@@ -328,11 +332,13 @@ class JobStore:
     def complete(self, job_id: str, worker_id: str, summary: dict) -> bool:
         now = time.time()
         encoded = json.dumps(summary, ensure_ascii=False)
+        failed_rows = summary.get('failed_rows', 0)
+        message = f'已翻译 {summary["translated_rows"]} 行，{failed_rows} 行未翻译' if failed_rows else '翻译完成'
         with self._connect() as db:
             result = db.execute("""UPDATE jobs SET status='completed', summary=?, message=?,
                 worker_id=NULL, lease_until=NULL, settings='{}', updated_at=?
                 WHERE id=? AND worker_id=? AND status='running' AND lease_until >= ?""",
-                (encoded, "翻译完成", now, job_id, worker_id, now))
+                (encoded, message, now, job_id, worker_id, now))
             return result.rowcount == 1
 
     def fail(self, job_id: str, worker_id: str, message: str = "翻译失败，请检查输入或稍后重试。") -> bool:

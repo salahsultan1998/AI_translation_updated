@@ -287,6 +287,8 @@ def job_status(job_id):
     if not job:
         return jsonify(error='任务不存在'), 404
     job['download_url'] = url_for('api.job_download', job_id=job_id) if job['status'] == 'completed' else None
+    if job['download_url'] and (job['summary'] or {}).get('failed_rows'):
+        job['error_report_url'] = url_for('api.job_download', job_id=job_id, errors=1)
     return jsonify(job)
 
 
@@ -318,6 +320,11 @@ def job_download(job_id):
     if not job or not path:
         return jsonify(error='结果文件不存在'), 404
     filename = secure_filename(Path(job['filename']).stem) or 'translation'
+    if request.args.get('errors') == '1':
+        report = path.with_suffix('.errors.csv')
+        if not (job['summary'] or {}).get('failed_rows') or not report.is_file():
+            return jsonify(error='未翻译明细不存在'), 404
+        return send_file(report, as_attachment=True, download_name=filename + '_translation_errors.csv')
     return send_file(path, as_attachment=True, download_name=filename + '_translated' + path.suffix)
 
 

@@ -1,4 +1,5 @@
 import csv
+import io
 import json
 import os
 from pathlib import Path
@@ -220,14 +221,15 @@ class TranslationRepairTests(unittest.TestCase):
             translation.translate_rows([(0, '<b>领取奖励', '')], 'direct', 'english', {})
         post.assert_not_called()
 
-    def test_a_failed_repair_blocks_export_and_saves_the_valid_row_for_retry(self):
+    def test_failed_repair_preserves_partial_export_and_reuses_valid_rows(self):
         source = self.root / 'input.csv'
         output = self.root / 'output.csv'
         with source.open('w', encoding='utf-8', newline='') as handle:
             csv.writer(handle).writerows([
-                ['source', 'target'], ['返回大厅', ''], ['领取 {count} 枚金币', ''],
+                ['source', 'target'], ['返回大厅', ''], ['领取 {count} 枚金币', 'Existing'], ['开始游戏', ''],
             ])
         mappings = {'CSV_Sheet': {'source': 'source', 'target': 'target'}}
+        settings = {'batch_size': 2, 'use_smart_budget': False}
 
         def resumed(data):
             [row] = self.source_rows(data)
@@ -238,18 +240,79 @@ class TranslationRepairTests(unittest.TestCase):
         post = self.mock_model(
             lambda data: self.reply((0, 'Back to lobby'), (1, 'Claim coins')),
             lambda data: self.reply((1, 'Claim coins #n')),
+            lambda data: self.reply((2, 'Start game')),
             resumed,
         )
-        with self.assertRaises(ValueError):
-            translation.translate_file(source, output, 'direct', 'english', mappings, {})
-        self.assertFalse(output.exists())
-        self.assertEqual(post.call_count, 2)
-        summary = translation.translate_file(source, output, 'direct', 'english', mappings, {})
-        self.assertEqual(summary['restored_rows'], 1)
+        summary = translation.translate_file(source, output, 'direct', 'english', mappings, settings)
+        self.assertEqual((summary['translated_rows'], summary['failed_rows']), (2, 1))
         self.assertEqual(post.call_count, 3)
         with output.open(encoding='utf-8-sig', newline='') as handle:
             self.assertEqual([row['target'] for row in csv.DictReader(handle)],
-                             ['Back to lobby', 'Claim {count} coins'])
+                             ['Back to lobby', 'Existing', 'Start game'])
+        report = output.with_suffix('.errors.csv')
+        with report.open(encoding='utf-8-sig', newline='') as handle:
+            [issue] = list(csv.DictReader(handle))
+        self.assertEqual(issue['Excel 行号'], '3')
+        self.assertIn('重翻失败', issue['未翻译原因'])
+        summary = translation.translate_file(source, output, 'direct', 'english', mappings, settings)
+        self.assertEqual((summary['restored_rows'], summary['failed_rows']), (2, 0))
+        self.assertFalse(report.exists())
+        self.assertEqual(post.call_count, 4)
+        with output.open(encoding='utf-8-sig', newline='') as handle:
+            self.assertEqual([row['target'] for row in csv.DictReader(handle)],
+                             ['Back to lobby', 'Claim {count} coins', 'Start game'])
+
+    def test_xlsx_job_skips_malformed_source_and_exports_actual_sheet_locations(self):
+        source = io.BytesIO()
+        book = Workbook()
+        book.active.title = 'ui_text'
+        for sheet in (book.active, book.create_sheet('robot_name')):
+            sheet.append(['source', 'target'])
+            sheet.append(['领取<color=#709724>{1}</color></color>', None])
+        book.active.append(['返回大厅', None])
+        book.save(source)
+        book.close()
+        source.seek(0)
+
+        def draft(data):
+            [row] = self.source_rows(data)
+            self.assertEqual(row['source_text'], '返回大厅')
+            return self.reply((row['row_id'], 'Back to lobby'))
+
+        post = self.mock_model(draft)
+        app = create_app({'TESTING': True, 'SECRET_KEY': 'test', 'STORAGE_ROOT': self.root})
+        browser = app.test_client()
+        browser.get('/direct')
+        with browser.session_transaction() as session:
+            headers = {'X-CSRF-Token': session['csrf']}
+        upload = browser.post('/api/uploads/preview', headers=headers, data={'file': (source, 'source.xlsx')})
+        self.assertEqual(upload.status_code, 200, upload.text)
+        submitted = browser.post('/api/jobs', headers=headers, json={
+            'project_id': 'direct', 'language': 'english', 'upload_id': upload.json['upload_id'],
+            'sheets': [{'name': name, 'source': 'source', 'target': 'target'} for name in ('ui_text', 'robot_name')],
+        })
+        self.assertEqual(submitted.status_code, 202, submitted.text)
+        self.assertTrue(process_one(app.extensions['jobs']))
+        status = browser.get(f"/api/jobs/{submitted.json['id']}").json
+        self.assertEqual(status['status'], 'completed')
+        self.assertEqual(status['message'], '已翻译 1 行，2 行未翻译')
+        with browser.get(status['download_url']) as response:
+            self.assertEqual(response.status_code, 200)
+            result = load_workbook(io.BytesIO(response.data), read_only=True)
+            try:
+                self.assertEqual(result['ui_text']['B3'].value, 'Back to lobby')
+                self.assertIsNone(result['ui_text']['B2'].value)
+                self.assertIsNone(result['robot_name']['B2'].value)
+            finally:
+                result.close()
+        with browser.get(status['error_report_url']) as response:
+            self.assertEqual(response.status_code, 200)
+            rows = list(csv.reader(io.StringIO(response.data.decode('utf-8-sig'))))
+        expected_reason = '原文校验失败：标签开闭配对或嵌套错误'
+        self.assertEqual(rows[1:], [['工作表「ui_text」', '2', expected_reason],
+                                    ['工作表「robot_name」', '2', expected_reason]])
+        self.assertEqual(app.test_client().get(status['error_report_url']).status_code, 404)
+        self.assertEqual(post.call_count, 1)
 
     def test_a_repair_with_a_changed_placeholder_blocks_api_results(self):
         source = '领取 {count} 枚金币'

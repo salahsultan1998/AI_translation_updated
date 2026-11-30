@@ -12,6 +12,9 @@
   workerHint.setAttribute('role', 'status');
   workerHint.hidden = true;
   $('job-status').appendChild(workerHint);
+  const errorReport = node('a', '下载未翻译明细', 'button secondary compact');
+  errorReport.hidden = true;
+  $('job-status').appendChild(errorReport);
   const resourcePreloads = new Map();
   const knowledgePanel = $('knowledge-panel');
   const configPanel = $('config-panel');
@@ -484,6 +487,8 @@
     const manualDownload = $('manual-download');
     manualDownload.hidden = job.input_mode !== 'manual' || !job.download_url;
     if (!manualDownload.hidden) manualDownload.href = job.download_url;
+    errorReport.hidden = !job.error_report_url;
+    if (!errorReport.hidden) errorReport.href = job.error_report_url;
     if (job.input_mode === 'file' && job.status === 'completed') {
       state.resultInput = 'file';
       state.resultJob = job;

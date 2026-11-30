@@ -1,6 +1,7 @@
 """Background translation engine, independent of Flask and browser state."""
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import nullcontext
+import csv
 import json
 import logging
 import math
@@ -379,7 +380,7 @@ def _fits_budget(rows, prompt, language, context, settings, input_budget):
     return input_tokens <= input_budget and _output_estimate(rows) <= settings['_output_budget']
 
 
-def _budget_batches(batch, boundaries, build_context, prompt, language, settings, input_budget):
+def _budget_batches(batch, boundaries, build_context, prompt, language, settings, input_budget, row_issues=None):
     context = build_context(batch)
     edges = [0, *boundaries, len(batch)]
     groups = [[row[0] for row in batch[start:end]]
@@ -394,10 +395,13 @@ def _budget_batches(batch, boundaries, build_context, prompt, language, settings
             middle = min(boundaries, key=lambda point: abs(point - middle))
         left = [point for point in boundaries if point < middle]
         right = [point - middle for point in boundaries if point > middle]
-        yield from _budget_batches(batch[:middle], left, build_context, prompt, language, settings, input_budget)
-        yield from _budget_batches(batch[middle:], right, build_context, prompt, language, settings, input_budget)
+        yield from _budget_batches(batch[:middle], left, build_context, prompt, language, settings, input_budget, row_issues)
+        yield from _budget_batches(batch[middle:], right, build_context, prompt, language, settings, input_budget, row_issues)
     else:
-        raise ValueError('翻译输入超过 Token 预算，请缩短原文、上下文或补充要求')
+        reason = '翻译输入超过 Token 预算，请缩短原文、上下文或补充要求'
+        if row_issues is None:
+            raise ValueError(reason)
+        row_issues[batch[0][0]] = reason
 
 
 def _repair_rows(rows, failures, send, prompt, language, build_context, settings, input_budget):
@@ -431,15 +435,28 @@ def _repair_rows(rows, failures, send, prompt, language, build_context, settings
 def translate_file(input_path, output_path, project_id, language, mappings, settings, progress_callback=None,
                    *, provider=None, resource_loader=None):
     """Bounded parallel translation with validated, job-local recovery checkpoints."""
-    def write(results, options):
+    def write(results, issues, options):
         target = Path(output_path)
         temp = target.with_name(target.stem + '.tmp' + target.suffix)
+        report = target.with_suffix('.errors.csv')
+        report_temp = temp.with_suffix('.errors.csv')
         try:
             write_translations(input_path, temp, mappings, results)
+            if issues:
+                with report_temp.open('w', encoding='utf-8-sig', newline='') as stream:
+                    writer = csv.writer(stream)
+                    writer.writerow(['工作表', 'Excel 行号', '未翻译原因'])
+                    writer.writerows((f'工作表「{name}」', row_id + 2, reason)
+                                     for name, row_id, reason in issues)
             check_cancelled(options)
+            if issues:
+                report_temp.replace(report)
+            else:
+                report.unlink(missing_ok=True)
             temp.replace(target)
         finally:
             temp.unlink(missing_ok=True)
+            report_temp.unlink(missing_ok=True)
 
     _, summary = _translate(lambda: read_mapped_rows(input_path, mappings), project_id, language,
                             settings, progress_callback, provider, resource_loader,
@@ -589,7 +606,24 @@ def _translate_mapped(read, project_id, language, settings, progress, provider, 
             if checkpoint:
                 checkpoint.save(exact)
             translated.update(exact)
-        pending_rows = [row for row in unique if row[0] not in translated]
+        row_issues = {}
+        invalid_sources = set()
+        pending_rows = []
+        for row_index, (row_id, source, context) in enumerate(unique):
+            if row_index % 256 == 0:
+                check_cancelled(settings)
+            if row_id in translated:
+                continue
+            try:
+                validate_source(source)
+            except ProtectionError as error:
+                reason = f'原文校验失败：{error}'
+                if write is None:
+                    raise TranslationValidationError(f'第 {row_id + 1} 行{reason}') from None
+                row_issues[row_id] = reason
+                invalid_sources.add(row_id)
+            else:
+                pending_rows.append((row_id, source, context))
         smart = bool(settings.get('use_smart_budget', True))
         groups = (related_groups(pending_rows, check_cancelled=lambda: check_cancelled(settings))
                   if smart else ((row,) for row in pending_rows))
@@ -598,20 +632,15 @@ def _translate_mapped(read, project_id, language, settings, progress, provider, 
             for batch, boundaries in _iter_batches(groups, batch_size, smart):
                 check_cancelled(settings)
                 prepared_at = time.perf_counter()
-                for row_id, source, _ in batch:
-                    try:
-                        validate_source(source)
-                    except ProtectionError as error:
-                        raise TranslationValidationError(f'第 {row_id + 1} 行原文校验失败：{error}') from None
                 for plan in _budget_batches(batch, boundaries, build_context, prompt, lang['database_name'],
-                                            settings, input_budget):
+                                            settings, input_budget, row_issues if write is not None else None):
                     _timing(settings, 'context_and_budget', rows=len(plan[0]),
                             seconds=f'{time.perf_counter() - prepared_at:.4f}')
                     yield plan
                     prepared_at = time.perf_counter()
 
         timings['planning_seconds'] = time.perf_counter() - mark
-        completed = len(translated)
+        completed = len(translated) + len(row_issues)
         if progress:
             progress(completed, len(unique))
         stage('translating')
@@ -629,15 +658,12 @@ def _translate_mapped(read, project_id, language, settings, progress, provider, 
             result, failures = _validate_rows(batch, raw)
             _timing(settings, 'validate_response', rows=len(batch),
                     seconds=f'{time.perf_counter() - checked_at:.4f}')
+            unresolved = {}
             if failures:
                 repaired, unresolved = _repair_rows(batch, failures, send, prompt,
                                                     lang['database_name'], build_context, settings, input_budget)
                 result.update(repaired)
-                if unresolved:
-                    row_id = min(unresolved)
-                    message = f'第 {row_id + 1} 行译文校验失败：{unresolved[row_id]}'
-                    return result, TranslationValidationError(message)
-            return result, None
+            return result, unresolved
 
         # Only keep concurrency requests in flight, so failure never leaves an
         # unbounded queue of potentially billable calls. Drain already sent calls
@@ -675,16 +701,18 @@ def _translate_mapped(read, project_id, language, settings, progress, provider, 
                 for future in done:
                     active.pop(future)
                     try:
-                        output, batch_error = future.result()
+                        output, unresolved = future.result()
                         if checkpoint and output:
                             saved_at = time.perf_counter()
                             checkpoint.save(output)
                             _timing(settings, 'checkpoint_save', rows=len(output),
                                     seconds=f'{time.perf_counter() - saved_at:.4f}')
                         translated.update(output)
-                        completed += len(output)
-                        if batch_error:
-                            raise batch_error
+                        if unresolved and write is None:
+                            row_id = min(unresolved)
+                            raise TranslationValidationError(f'第 {row_id + 1} 行译文校验失败：{unresolved[row_id]}')
+                        row_issues.update((row_id, f'重翻失败：{reason}') for row_id, reason in unresolved.items())
+                        completed = len(translated) + len(row_issues)
                         if error is None and progress:
                             progress(completed, len(unique))
                     except Exception as failure:
@@ -698,15 +726,25 @@ def _translate_mapped(read, project_id, language, settings, progress, provider, 
         timings['translation_seconds'] = time.perf_counter() - mark
         if error:
             raise error
+        if progress and completed < len(unique):
+            progress(len(unique), len(unique))
         stage('writing')
         mark = time.perf_counter()
         results = {name: {} for name in mapped}
+        issues = []
+        retryable_rows = 0
         for (name, row_id), representative in positions.items():
-            results[name][row_id] = translated[representative]
+            if representative in row_issues:
+                issues.append((name, row_id, row_issues[representative]))
+                retryable_rows += representative not in invalid_sources
+            else:
+                results[name][row_id] = translated[representative]
         if write:
-            write(results, settings)
+            write(results, issues, settings)
         timings['write_seconds'] = time.perf_counter() - mark
         summary = {'rows': len(positions), 'batches': batch_count, 'sheets': len(mapped),
+                   'translated_rows': len(positions) - len(issues), 'failed_rows': len(issues),
+                   'retryable_rows': retryable_rows,
                    'unique_rows': len(unique), 'deduplicated_rows': len(positions) - len(unique),
                    'restored_rows': restored, 'memory_rows': len(exact), 'concurrency': concurrency,
                    'timings': {key: round(value, 4) for key, value in timings.items()},

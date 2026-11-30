@@ -162,7 +162,7 @@ class RetryApiTests(unittest.TestCase):
                 if isinstance(failure, Exception):
                     raise failure
                 return failure
-            return [{'row_id': row_id, 'translated_text': 'First {0}'}]
+            return [{'row_id': row_id, 'translated_text': 'First {0}' if source == first else 'Third'}]
 
         def resumed_provider(rows, *_):
             self.assertEqual(len(rows), 1)
@@ -172,22 +172,23 @@ class RetryApiTests(unittest.TestCase):
 
         with patch.dict('os.environ', {'TRANSLATION_CONCURRENCY': '1'}):
             process_one(self.store, lambda *args: translate_file(*args, provider=initial_provider))
-            failed = self.client.get(f'/api/jobs/{job_id}').get_json()
-            self.assertEqual(failed['status'], 'failed')
-            self.assertTrue(failed['can_retry'])
-            self.assertIsNone(failed['download_url'])
-            self.assertEqual(self.client.get(f'/api/jobs/{job_id}/manual-result').status_code, 404)
-            expected = [first, second] if isinstance(failure, Exception) else [first, second, second]
+            status = self.client.get(f'/api/jobs/{job_id}').get_json()
+            partial = not isinstance(failure, Exception)
+            self.assertEqual(status['status'], 'completed' if partial else 'failed')
+            self.assertTrue(status['can_retry'])
+            self.assertEqual(bool(status['download_url']), partial)
+            self.assertEqual(self.client.get(f'/api/jobs/{job_id}/manual-result').status_code, 200 if partial else 404)
+            expected = [first, second, second, '第三行'] if partial else [first, second]
             self.assertEqual(sent_before, expected)
             response = self.client.post(f'/api/jobs/{job_id}/retry', headers=self.headers)
             self.assertEqual(response.status_code, 202, response.get_json())
             self.assertEqual(response.get_json()['id'], job_id)
             process_one(self.store, lambda *args: translate_file(*args, provider=resumed_provider))
 
-        self.assertEqual(sent_after, [second, '第三行'])
+        self.assertEqual(sent_after, [second] if partial else [second, '第三行'])
         result = self.client.get(f'/api/jobs/{job_id}').get_json()
         self.assertEqual(result['status'], 'completed')
-        self.assertEqual(result['summary']['restored_rows'], 1)
+        self.assertEqual(result['summary']['restored_rows'], 2 if partial else 1)
         self.assertEqual(result['summary']['deduplicated_rows'], 1)
         rows = self.client.get(f'/api/jobs/{job_id}/manual-result').get_json()['rows']
         self.assertEqual([row['translated_text'] for row in rows], ['First {0}', 'Second {1}', 'Third', 'First {0}'])

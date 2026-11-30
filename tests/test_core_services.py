@@ -179,15 +179,18 @@ class SpreadsheetTranslationTests(unittest.TestCase):
         self.assertEqual(book['Other']['A2'].value, 'unchanged')
         book.close()
 
-    def test_missing_columns_and_partial_model_results_fail_without_output(self):
+    def test_missing_columns_are_rejected_and_missing_model_rows_keep_old_values(self):
         source, output = self.folder/'source.csv', self.folder/'output.csv'
         source.write_text('source,target\nHello {0},old\nWorld,old2\n', encoding='utf-8')
         with self.assertRaises(ValueError):
             read_mapped_rows(source, {CSV_SHEET: {'source':'wrong','target':'target'}})
-        with self.assertRaises(ValueError):
-            translate_file(source, output, 'direct', 'english', {CSV_SHEET:{'source':'source','target':'target'}}, {},
-                           provider=lambda rows, *args: [{'row_id':0,'translated_text':'Hello'}])
-        self.assertFalse(output.exists())
+        result = translate_file(source, output, 'direct', 'english', {CSV_SHEET:{'source':'source','target':'target'}}, {},
+                                provider=lambda rows, *args: [
+                                    {'row_id': row_id, 'translated_text': 'Hi {0}'} for row_id, _, _ in rows if row_id == 0
+                                ])
+        self.assertEqual((result['translated_rows'], result['failed_rows']), (1, 1))
+        with output.open(encoding='utf-8-sig', newline='') as stream:
+            self.assertEqual([row['target'] for row in csv.DictReader(stream)], ['Hi {0}', 'old2'])
 
     def test_project_context_and_project_language_isolation(self):
         source, output = self.folder/'source.csv', self.folder/'output.csv'
