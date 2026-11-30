@@ -13,6 +13,7 @@ import threading
 import requests
 
 from . import provider_runtime
+from .batch_grouping import related_groups
 from .protected_text import Protection, ProtectionError, validate_protected
 from .resources import load_resources as _resources
 from .settings import DEFAULT_BATCH_SIZE
@@ -28,6 +29,7 @@ _REPAIR_INSTRUCTIONS = (
     "Repair only the reported game syntax issue in draft_text. Preserve all visible wording and terminology. "
     "If the draft is empty, translate the source for that row. Return the usual translations JSON."
 )
+_MAX_BATCH_SIZE = 50
 
 
 class _ContextIndex:
@@ -263,6 +265,12 @@ def _request_data(rows, system_prompt, target_language, context, settings):
         user += f'### TEMPORARY INSTRUCTIONS:\n{temporary}\n\n'
     if settings.get('_protected'):
         user += _PROTECTED_INSTRUCTIONS + '\n\n'
+    if groups := settings.get('_related_groups'):
+        user += (
+            "Keep terminology consistent for the same concept within each related row group. "
+            "Respect each row's context, meaning and grammar. "
+            f"Related row IDs: {json.dumps(groups)}\n\n"
+        )
     repairs = settings.get('_repairs')
     if repairs:
         user += _REPAIR_INSTRUCTIONS + '\n\n'
@@ -338,22 +346,26 @@ def _prepare_batches(rows, batch_size, smart):
         else:
             seen[key] = row_id
             unique.append((row_id, source, context))
-    return list(_iter_batches(unique, batch_size, smart)), aliases
+    groups = related_groups(unique) if smart else ((row,) for row in unique)
+    return [batch for batch, _ in _iter_batches(groups, batch_size, smart)], aliases
 
 
-def _iter_batches(rows, batch_size, smart):
+def _iter_batches(groups, batch_size, smart):
     budget = provider_runtime.int_setting('TRANSLATION_OUTPUT_TOKEN_BUDGET', 4000, 256, 32000)
-    batch, output_tokens = [], 0
-    for row in rows:
-        row_tokens = _output_estimate([row])
-        if batch and (len(batch) >= batch_size or (smart and output_tokens + row_tokens > budget)):
-            yield batch
-            batch = []
-            output_tokens = 0
-        batch.append(row)
-        output_tokens += row_tokens
+    batch, boundaries, output_tokens = [], [], 0
+    for group in groups:
+        for start in range(0, len(group), _MAX_BATCH_SIZE):
+            chunk = group[start:start + _MAX_BATCH_SIZE]
+            tokens = _output_estimate(chunk) if smart else 0
+            if batch and (len(batch) + len(chunk) > batch_size or output_tokens + tokens > budget):
+                yield batch, boundaries
+                batch, boundaries, output_tokens = [], [], 0
+            if batch:
+                boundaries.append(len(batch))
+            batch.extend(chunk)
+            output_tokens += tokens
     if batch:
-        yield batch
+        yield batch, boundaries
 
 
 def _fits_budget(rows, prompt, language, context, settings, input_budget):
@@ -362,7 +374,7 @@ def _fits_budget(rows, prompt, language, context, settings, input_budget):
     return input_tokens <= input_budget and _output_estimate(rows) <= settings['_output_budget']
 
 
-def _budget_batches(batch, build_context, prompt, language, settings, input_budget):
+def _budget_batches(batch, boundaries, build_context, prompt, language, settings, input_budget):
     protections = {}
     for row_id, source, _ in batch:
         try:
@@ -371,12 +383,21 @@ def _budget_batches(batch, build_context, prompt, language, settings, input_budg
             raise TranslationValidationError(f'第 {row_id + 1} 行原文校验失败：{error}') from None
     rows = [(row_id, protections[row_id].masked, ctx) for row_id, _, ctx in batch]
     context = build_context(batch)
-    if _fits_budget(rows, prompt, language, context, settings, input_budget):
-        yield rows, context, protections
+    edges = [0, *boundaries, len(batch)]
+    groups = [[row[0] for row in batch[start:end]]
+              for start, end in zip(edges, edges[1:]) if end - start > 1]
+    options = dict(settings, _related_groups=groups) if groups else settings
+    if _fits_budget(rows, prompt, language, context, options, input_budget):
+        yield rows, context, protections, options
     elif len(batch) > 1:
+        # Split between related groups before splitting inside one.
         middle = len(batch) // 2
-        yield from _budget_batches(batch[:middle], build_context, prompt, language, settings, input_budget)
-        yield from _budget_batches(batch[middle:], build_context, prompt, language, settings, input_budget)
+        if boundaries:
+            middle = min(boundaries, key=lambda point: abs(point - middle))
+        left = [point for point in boundaries if point < middle]
+        right = [point - middle for point in boundaries if point > middle]
+        yield from _budget_batches(batch[:middle], left, build_context, prompt, language, settings, input_budget)
+        yield from _budget_batches(batch[middle:], right, build_context, prompt, language, settings, input_budget)
     else:
         raise ValueError('翻译输入超过 Token 预算，请缩短原文、上下文或补充要求')
 
@@ -494,7 +515,7 @@ def _translate_mapped(read, project_id, language, settings, progress, provider, 
 
     project, lang = validate_selection(project_id, language)
     batch_size = settings.get('batch_size', DEFAULT_BATCH_SIZE)
-    if type(batch_size) is not int or not 1 <= batch_size <= 50:
+    if type(batch_size) is not int or not 1 <= batch_size <= _MAX_BATCH_SIZE:
         raise ValueError('每批行数必须在 1 到 50 之间')
     concurrency = provider_runtime.int_setting('TRANSLATION_CONCURRENCY', 50, 1, 128)
     input_budget = provider_runtime.int_setting('TRANSLATION_INPUT_TOKEN_BUDGET', 6000, 256, 64000)
@@ -579,12 +600,16 @@ def _translate_mapped(read, project_id, language, settings, progress, provider, 
                 checkpoint.save(exact)
             translated.update(exact)
         pending_rows = [row for row in unique if row[0] not in translated]
+        smart = bool(settings.get('use_smart_budget', True))
+        groups = (related_groups(pending_rows, check_cancelled=lambda: check_cancelled(settings))
+                  if smart else ((row,) for row in pending_rows))
 
         def plans():
-            for batch in _iter_batches(pending_rows, batch_size, bool(settings.get('use_smart_budget', True))):
+            for batch, boundaries in _iter_batches(groups, batch_size, smart):
                 check_cancelled(settings)
                 prepared_at = time.perf_counter()
-                for plan in _budget_batches(batch, build_context, prompt, lang['database_name'], settings, input_budget):
+                for plan in _budget_batches(batch, boundaries, build_context, prompt, lang['database_name'],
+                                            settings, input_budget):
                     _timing(settings, 'context_and_budget', rows=len(plan[0]),
                             seconds=f'{time.perf_counter() - prepared_at:.4f}')
                     yield plan
@@ -602,9 +627,9 @@ def _translate_mapped(read, project_id, language, settings, progress, provider, 
 
         def run(plan):
             check_cancelled(settings)
-            batch, context, protections = plan
+            batch, context, protections, options = plan
             send = provider or _call_model
-            raw = send(batch, prompt, lang['database_name'], context, settings)
+            raw = send(batch, prompt, lang['database_name'], context, options)
             checked_at = time.perf_counter()
             result, failures = _restore_rows(protections, raw)
             _timing(settings, 'validate_response', rows=len(batch),
