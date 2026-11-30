@@ -5,7 +5,9 @@
   "enabled": true,
   "icon": "images/s06.webp",
   "languages": [
-    "english"
+    "english",
+    "german",
+    "french"
   ],
   "direct": false
 }

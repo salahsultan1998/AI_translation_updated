@@ -1,0 +1,4 @@
+- Use natural, contemporary German for a historical strategy game about legendary heroes, conquest, alliances, and empire building. Use an epic, tactical tone for battle announcements and narrative. Keep buttons, tooltips, and system messages short and clear.
+- Address the player as `du` by default, adapting to the register of the source and context. Use idiomatic German word order and compounds. Phrase text around unknown variable values so it remains grammatical.
+- Use the supplied S06 glossary for the same gameplay concept. For names marked `Rule: 专用名词`, retain the approved spelling and capitalization. For ordinary terms, follow German grammar and casing, including capitalization of common nouns. Keep feature names consistent across related rows.
+- Preserve the exact meaning of battle effects, rewards, requirements, and warnings. Keep numbers and units accurate.

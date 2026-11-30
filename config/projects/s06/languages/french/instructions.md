@@ -1,0 +1,4 @@
+- Use natural, contemporary French for a historical strategy game about legendary heroes, conquest, alliances, and empire building. Use an epic, tactical tone for battle announcements and narrative. Keep buttons, tooltips, and system messages short and clear.
+- Address the player as `vous` by default, adapting to the register of the source and context. Use idiomatic French word order and agreement. Phrase text around unknown variable values so it remains grammatical.
+- Use the supplied S06 glossary for the same gameplay concept. For names marked `Rule: 专用名词`, retain the approved spelling and capitalization. For ordinary terms, follow French grammar and standard casing. Keep feature names consistent across related rows.
+- Preserve the exact meaning of battle effects, rewards, requirements, and warnings. Keep numbers and units accurate.
