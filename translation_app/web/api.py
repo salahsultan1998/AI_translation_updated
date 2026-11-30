@@ -22,6 +22,8 @@ from translation_app.services.projects import get_project, validate_selection
 from translation_app.services.prompt_editor import PromptConflict, PromptUnavailable, prompt_settings, read_prompts, save_prompt
 from translation_app.services.settings import translation_settings
 from translation_app.services.spreadsheets import has_mapped_rows, inspect_file, read_knowledge_rows
+from translation_app.services.workspace_access import WorkspaceDenied
+from translation_app.web.access import require_project, workspace_access
 
 api = Blueprint('api', __name__, url_prefix='/api')
 
@@ -35,6 +37,11 @@ def bad_input(error):
 def prompt_unavailable(error):
     current_app.logger.warning('Prompt storage unavailable: %s', type(error.__cause__).__name__)
     return jsonify(error=str(error)), 503
+
+
+@api.errorhandler(WorkspaceDenied)
+def project_denied(error):
+    return jsonify(error=str(error)), 403
 
 
 @api.errorhandler(Exception)
@@ -66,11 +73,19 @@ def preload_knowledge(project_id):
     project, language = validate_selection(project_id, data.get('language'))
     if project['direct']:
         raise ValueError('直接翻译不使用项目知识库')
+    grant = require_project(project)
     from translation_app.services.resources import preload_resources
     settings = {'access_token': g.user['access_token'],
                 '_limiter_root': str(current_app.extensions['jobs'].root / 'provider-slots')}
+    editable_by_kind = None
+    if grant is not None:
+        settings['_workspace_access'] = True
+        editable_by_kind = {kind: grant[f'{kind}_access'] == 'manage' for kind in ('terms', 'memory')
+                            if grant[f'{kind}_access'] != 'none'}
+        if not editable_by_kind:
+            raise WorkspaceDenied('你没有项目知识库的访问权限。')
     return jsonify(preload_resources(project, language, settings, include_lists=data.get('include_lists') is True,
-                                     refresh=data.get('refresh') is True))
+                                     refresh=data.get('refresh') is True, editable_by_kind=editable_by_kind))
 
 
 def upload_root():
@@ -167,6 +182,7 @@ def create_job():
     data = payload()
     project_id, language = data.get('project_id'), data.get('language')
     project, _ = validate_selection(project_id, language)
+    grant = require_project(project)
     settings = translation_settings(data)
     if 'manual_rows' in data:
         manual = data['manual_rows']
@@ -206,9 +222,14 @@ def create_job():
             raise ValueError('未找到需要翻译的文本')
     if len(raw) > current_app.config['MAX_CONTENT_LENGTH']:
         raise ValueError('输入内容过大')
-    pair = read_prompts(project_id, language, engine() if current_app.config['AUTH_ENABLED'] else None)
+    if grant is not None:
+        from translation_app.services.database import ProjectDatabase
+        database = ProjectDatabase.for_server()
+    else:
+        database = engine() if current_app.config['AUTH_ENABLED'] else None
+    pair = read_prompts(project_id, language, database)
     settings.update(prompt_settings(pair))
-    if not project['direct']:
+    if grant is not None or not project['direct']:
         settings['access_token'] = g.user['access_token']
     store = current_app.extensions['jobs']
     if sum(item['status'] in {'queued', 'running', 'cancelling'} for item in store.list(owner(), limit=100)) >= 3:
@@ -220,6 +241,10 @@ def create_job():
 @api.route('/projects/<project_id>/prompts', methods=['GET', 'POST'])
 def prompts(project_id):
     enabled = current_app.config['AUTH_ENABLED']
+    if current_app.config['WORKSPACE_ACCESS_ENABLED'] and enabled:
+        grant = require_project(get_project(project_id))
+        if not grant['can_edit_prompts']:
+            raise WorkspaceDenied('你没有此项目的提示词配置权限。')
     if request.method == 'GET':
         return jsonify(prompts=read_prompts(project_id, request.args.get('language'), engine() if enabled else None),
                        read_only=not enabled)
@@ -237,14 +262,20 @@ def prompts(project_id):
 def job_list():
     project = request.args.get('project_id')
     if project:
-        get_project(project)
-    return jsonify(jobs=current_app.extensions['jobs'].list(owner(), project))
+        require_project(get_project(project))
+    jobs = current_app.extensions['jobs'].list(owner(), project)
+    access = workspace_access()
+    if access and not project:
+        from translation_app.services.projects import list_projects
+        visible = {item['id'] for item in list_projects() if item['enabled'] and access.can_enter(item)}
+        jobs = [job for job in jobs if job['project_id'] in visible]
+    return jsonify(jobs=jobs)
 
 
 @api.post('/jobs/clear')
 def clear_jobs():
     project = payload().get('project_id')
-    get_project(project)
+    require_project(get_project(project))
     current_app.extensions['jobs'].clear_project(owner(), project)
     expire_uploads()
     return jsonify(ok=True)
@@ -252,7 +283,7 @@ def clear_jobs():
 
 @api.get('/jobs/<job_id>')
 def job_status(job_id):
-    job = current_app.extensions['jobs'].get(owner(), job_id)
+    job = accessible_job(job_id)
     if not job:
         return jsonify(error='任务不存在'), 404
     job['download_url'] = url_for('api.job_download', job_id=job_id) if job['status'] == 'completed' else None
@@ -262,7 +293,7 @@ def job_status(job_id):
 @api.post('/jobs/<job_id>/retry')
 def retry_job(job_id):
     store = current_app.extensions['jobs']
-    job = store.get(owner(), job_id)
+    job = accessible_job(job_id)
     if not job:
         return jsonify(error='任务不存在'), 404
     validate_selection(job['project_id'], job['language'])
@@ -271,6 +302,8 @@ def retry_job(job_id):
 
 @api.post('/jobs/<job_id>/cancel')
 def cancel_job(job_id):
+    if workspace_access() and not accessible_job(job_id):
+        return jsonify(error='任务不存在'), 404
     job = current_app.extensions['jobs'].cancel(owner(), job_id)
     if job is None:
         return jsonify(error='任务不存在'), 404
@@ -280,16 +313,18 @@ def cancel_job(job_id):
 @api.get('/jobs/<job_id>/download')
 def job_download(job_id):
     store = current_app.extensions['jobs']
+    job = accessible_job(job_id)
     path = store.result_path(owner(), job_id)
-    if not path:
+    if not job or not path:
         return jsonify(error='结果文件不存在'), 404
-    job = store.get(owner(), job_id)
     filename = secure_filename(Path(job['filename']).stem) or 'translation'
     return send_file(path, as_attachment=True, download_name=filename + '_translated' + path.suffix)
 
 
 @api.get('/jobs/<job_id>/preview')
 def job_preview(job_id):
+    if workspace_access() and not accessible_job(job_id):
+        return jsonify(error='结果文件不存在'), 404
     path = current_app.extensions['jobs'].result_path(owner(), job_id)
     if not path:
         return jsonify(error='结果文件不存在'), 404
@@ -303,7 +338,7 @@ def job_preview(job_id):
 def manual_result(job_id):
     """Return all translated manual rows, scoped to the owning browser/user."""
     store = current_app.extensions['jobs']
-    job = store.get(owner(), job_id)
+    job = accessible_job(job_id)
     if not job or job.get('input_mode') != 'manual':
         return jsonify(error='手动翻译结果不存在'), 404
     path = store.result_path(owner(), job_id)
@@ -324,6 +359,13 @@ def manual_result(job_id):
     return jsonify(rows=rows)
 
 
+def accessible_job(job_id):
+    job = current_app.extensions['jobs'].get(owner(), job_id)
+    if job and workspace_access():
+        require_project(get_project(job['project_id']))
+    return job
+
+
 @api.errorhandler(KnowledgeError)
 def knowledge_error(error):
     return jsonify(error=str(error)), error.status
@@ -335,7 +377,10 @@ def knowledge_store(project_id, kind, language):
         raise ValueError('直接翻译没有项目知识库。')
     if not g.user['access_token']:
         raise KnowledgeError('请登录有项目权限的账号后使用知识库。', 403)
-    return KnowledgeStore(engine(), project['database_id'].strip().lower(), lang['database_name'].strip().lower(), kind)
+    access = workspace_access()
+    editable = access.knowledge(project, kind) if access else None
+    return KnowledgeStore(engine(), project['database_id'].strip().lower(), lang['database_name'].strip().lower(),
+                          kind, editable=editable)
 
 
 def knowledge_filters():

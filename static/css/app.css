@@ -175,6 +175,7 @@ body:has(#workspace) { --page-width: clamp(74rem, 75vw, 112rem); }
 .home-heading { justify-content: space-between; min-height: 3rem; margin-bottom: 1.5rem; }
 .home-heading .title { font-size: clamp(1.25rem, 4.1vw, 2.125rem); line-height: 1.2; }
 .home-identity img { display: block; flex: none; }
+.home-actions { display: flex; flex: none; align-items: center; gap: .5rem; margin-inline-start: auto; }
 
 .game-section { margin-top: 1.5rem; }
 .game-section > h2 { margin: 0 0 .75rem; font-size: 1.0625rem; font-weight: 600; }
@@ -283,7 +284,7 @@ a.direct-card:hover, a.project-card:hover { border-color: var(--control-border);
 
 label { display: grid; gap: .5rem; min-width: 0; font-size: .8125rem; font-weight: 500; }
 
-input:not([type=file]):not([type=checkbox]), select, textarea {
+input:not([type=file]):not([type=checkbox]):not([type=radio]), select, textarea {
   width: 100%;
   min-height: 2.75rem;
   padding: .5rem .75rem;
@@ -558,7 +559,30 @@ textarea:not(.manual-cell-editor) {
 .login-layout { max-width: 27rem; margin: clamp(2rem, 8vh, 5rem) auto 0; }
 .login-panel { padding: 2rem; }
 .login-panel .title { display: flex; font-size: clamp(1.25rem, 5vw, 1.875rem); }
-.login-panel p { margin: .5rem 0 1.5rem; }
+.login-form .login-help { margin: .5rem 0 0; }
+.login-form .notice { margin: 0; }
+.login-modes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 0; border: 0; }
+.login-modes label { cursor: pointer; }
+.login-modes label span {
+  display: grid;
+  place-items: center;
+  min-height: 2.5rem;
+  padding: .25rem;
+  border: 1px solid transparent;
+  border-radius: .4375rem;
+  color: var(--secondary);
+  text-align: center;
+}
+.login-modes label:hover span { background: var(--hover); }
+.login-modes label input:checked + span {
+  border-color: var(--border);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow);
+}
+.login-modes label input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 1px; }
+.login-admin-text, .login-form:has([value=admin]:checked) .login-user-text { display: none; }
+.login-form:has([value=admin]:checked) .login-admin-text { display: inline; }
 .stack { display: grid; gap: 1rem; }
 .stack button { margin-top: .5rem; }
 
@@ -586,7 +610,7 @@ textarea:not(.manual-cell-editor) {
   :root { --page-gutter: 1rem; }
   .page { padding-block: 1.25rem 3rem; }
   .projects { padding-top: .5rem; }
-  .home-heading { margin-bottom: 1.25rem; }
+  .home-heading { flex-wrap: wrap; margin-bottom: 1.25rem; }
   .home-heading .title { font-size: clamp(1.0625rem, 5vw, 1.5rem); }
   .home-heading .logout-form .text-button { padding-inline: .25rem; }
   .home-identity { gap: .5rem; }
@@ -605,7 +629,7 @@ textarea:not(.manual-cell-editor) {
   .sheet-fields { grid-template-columns: minmax(0, 1fr); }
   .fields.three, .fields.two { grid-template-columns: minmax(0, 1fr); }
   .login-panel { padding: 1.5rem; }
-  input:not([type=file]):not([type=checkbox]), select, textarea { font-size: 1rem; }
+  input:not([type=file]):not([type=checkbox]):not([type=radio]), select, textarea { font-size: 1rem; }
 }
 
 @media (max-width: 22rem) {

@@ -7,9 +7,13 @@
       <img src="{{ url_for('static', filename='images/app-icon.svg') }}" alt="" width="40" height="40">
       <h1 class="title" id="projects-title">AI 本地化工作台</h1>
     </div>
-    {{ logout_form() }}
+    <div class="home-actions">
+      {% if is_admin %}<a class="button secondary compact" href="{{ url_for('admin_access.index') }}">权限管理</a>{% endif %}
+      {{ logout_form() }}
+    </div>
   </header>
   {% set direct = projects | selectattr('direct') | first %}
+  {% if direct %}
   <a class="direct-card" href="/direct" aria-labelledby="direct-title" aria-describedby="direct-description">
     <div class="direct-card-heading">
       <img src="{{ url_for('static', filename=direct.icon) }}" alt="" width="48" height="48">
@@ -20,10 +24,13 @@
     </div>
     <span class="button compact direct-action">开始翻译 <span class="chevron" aria-hidden="true"></span></span>
   </a>
+  {% endif %}
+  {% set game_projects = projects | rejectattr('direct') | list %}
+  {% if game_projects %}
   <section class="game-section" aria-labelledby="game-projects-title">
     <h2 id="game-projects-title">游戏项目</h2>
     <div class="game-projects">
-      {% for project in projects if project.id != 'direct' %}
+      {% for project in game_projects %}
       {% if project.enabled %}<a class="project-card" href="/projects/{{ project.id }}">{% else %}<div class="project-card disabled" aria-disabled="true">{% endif %}
         <span class="project-icon" aria-hidden="true">{% if project.icon %}<img src="{{ url_for('static', filename=project.icon) }}" alt="" width="60" height="60">{% else %}{{ project.name[:1] }}{% endif %}</span>
         <div class="project-card-label">
@@ -35,5 +42,11 @@
       {% endfor %}
     </div>
   </section>
+  {% elif not direct %}
+  <section class="panel" aria-labelledby="no-projects-title">
+    <h2 id="no-projects-title">暂无可用项目</h2>
+    <p class="muted">请联系管理员开通权限。</p>
+  </section>
+  {% endif %}
 </main>
 {% endblock %}

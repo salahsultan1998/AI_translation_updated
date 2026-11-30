@@ -19,8 +19,10 @@ import uuid
 from contextlib import contextmanager
 from typing import Any, Callable
 
+from .auth_config import auth_enabled, workspace_access_enabled
 from .services.knowledge import KnowledgeError
 from .services.translation_state import TranslationValidationError
+from .services.workspace_access import WorkspaceDenied
 
 LOG = logging.getLogger(__name__)
 WORKER_HEARTBEAT_INTERVAL = 5
@@ -179,7 +181,7 @@ class JobStore:
                 raise ValueError('此任务无法继续，请重新提交') from None
             if not (folder / ('input' + row['extension'])).is_file():
                 raise ValueError('输入文件不存在，请重新提交')
-            if row['project_id'] != 'direct':
+            if row['project_id'] != 'direct' or (auth_enabled() and workspace_access_enabled()):
                 settings['access_token'] = access_token
             db.execute("UPDATE jobs SET status='queued', settings=?, message=?, worker_id=NULL, lease_until=NULL, "
                        'summary=NULL, queued_at=?, started_at=NULL, queue_seconds=NULL, updated_at=? WHERE id=?',
@@ -388,6 +390,15 @@ def process_one(store: JobStore, translator: Callable | None = None, *,
         job['settings'].update(_stage_callback=stage, _cancel_event=cancelled,
                                _cancel_check=check_stop,
                                _limiter_root=str(store.root / 'provider-slots'), _job_id=job['id'])
+        if auth_enabled() and workspace_access_enabled():
+            from .services.database import ProjectDatabase
+            from .services.projects import get_project
+            from .services.workspace_access import WorkspaceAccess
+            token = job['settings'].get('access_token')
+            if not token:
+                raise ValueError('登录已过期，请重新登录')
+            WorkspaceAccess.load(ProjectDatabase(token).client).require(get_project(job['project_id']))
+            job['settings']['_workspace_access'] = True
 
         summary = translator(job["input_path"], job["output_path"], job["project_id"],
                              job["language"], job["mappings"], job["settings"],
@@ -415,7 +426,7 @@ def process_one(store: JobStore, translator: Callable | None = None, *,
         detail = str(error)
         if isinstance(error, ValueError) and detail == "登录已过期，请重新登录":
             message = "登录已过期，请重新登录后重新提交。"
-        elif (isinstance(error, (KnowledgeError, TranslationValidationError)) or detail in safe_messages
+        elif (isinstance(error, (KnowledgeError, TranslationValidationError, WorkspaceDenied)) or detail in safe_messages
               or re.fullmatch(r"翻译服务拒绝请求（HTTP [45]\d\d），请检查模型和服务配置", detail)
               or re.fullmatch(r"翻译服务暂不可用（HTTP [45]\d\d），请稍后重试", detail)):
             message = detail
@@ -462,4 +473,3 @@ if __name__ == "__main__":
     job_root = os.getenv("JOB_STORAGE_ROOT", str(private_root / "jobs"))
     logging.basicConfig(level=logging.INFO)
     run_worker(JobStore(job_root))
- 

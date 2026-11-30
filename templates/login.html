@@ -8,13 +8,27 @@
       <img src="{{ url_for('static', filename='images/app-icon.svg') }}" alt="" width="36" height="36">
       AI 本地化工作台
     </h1>
-    <p class="muted">使用团队账号访问本地化项目</p>
-    {% if error %}<div class="notice error" role="alert">{{ error }}</div>{% endif %}
-    <form method="post" action="/login" class="stack">
+    <form method="post" action="/login" class="stack login-form">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <label>邮箱<input type="email" name="email" autocomplete="username" required></label>
+      <p class="muted login-help">
+        <span class="login-user-text">使用团队账号访问本地化项目</span>
+        <span class="login-admin-text">使用具备管理员权限的团队账号</span>
+      </p>
+      <fieldset class="segmented login-modes">
+        <legend class="sr-only">登录方式</legend>
+        <label>
+          <input class="sr-only" type="radio" name="login_mode" value="user"{% if login_mode != 'admin' %} checked{% endif %}>
+          <span>普通登录</span>
+        </label>
+        <label>
+          <input class="sr-only" type="radio" name="login_mode" value="admin"{% if login_mode == 'admin' %} checked{% endif %}>
+          <span>管理员登录</span>
+        </label>
+      </fieldset>
+      {% if error %}<div class="notice error" role="alert">{{ error }}</div>{% endif %}
+      <label>邮箱<input type="email" name="email" value="{{ email|default('') }}" autocomplete="username" required></label>
       <label>密码<input type="password" name="password" autocomplete="current-password" required></label>
-      <button type="submit">登录</button>
+      <button type="submit"><span class="login-user-text">登录</span><span class="login-admin-text">管理员登录</span></button>
     </form>
   </section>
 </main>

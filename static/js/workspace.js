@@ -3,7 +3,7 @@
   const $ = id => document.getElementById(id);
   const workspace = $('workspace');
   const projectId = workspace.dataset.project;
-  const isDirect = workspace.dataset.direct === 'true';
+  const accessManaged = workspace.dataset.accessManaged === 'true';
   const csrf = document.querySelector('meta[name="csrf-token"]').content;
   const state = { input: 'manual', upload: null, uploadSequence: 0, uploading: false, busy: false,
     timer: null, languageChanged: false, submitted: null };
@@ -13,17 +13,19 @@
   workerHint.hidden = true;
   $('job-status').appendChild(workerHint);
   const resourcePreloads = new Map();
-  const library = isDirect ? null : window.createKnowledgeLibrary({
-    panel: $('knowledge-panel'), projectId, language: $('language'), request,
+  const knowledgePanel = $('knowledge-panel');
+  const configPanel = $('config-panel');
+  const library = knowledgePanel ? window.createKnowledgeLibrary({
+    panel: knowledgePanel, projectId, language: $('language'), request, accessManaged,
     snapshot: preloadResources, changed: refreshKnowledge
-  });
+  }) : null;
   const knowledgeStatus = $('knowledge-status');
   function preloadResources(language, refresh = false) {
     const existing = resourcePreloads.get(language);
     if (existing) return existing.promise;
     const entry = {};
     resourcePreloads.set(language, entry);
-    if ($('language').value === language) knowledgeStatus.textContent = '正在加载项目知识库…';
+    if (knowledgeStatus && $('language').value === language) knowledgeStatus.textContent = '正在加载项目知识库…';
     entry.promise = request(`/api/projects/${encodeURIComponent(projectId)}/knowledge/preload`, {
       method: 'POST', body: {language, include_lists: true, refresh}
     }).then(result => {
@@ -31,14 +33,14 @@
         rows.sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at) || a.id.localeCompare(b.id));
         result.libraries[kind] = { rows, scenes: [...new Set(rows.map(row => row.scene).filter(Boolean))].sort() };
       }
-      if ($('language').value === language && resourcePreloads.get(language) === entry) {
+      if (knowledgeStatus && $('language').value === language && resourcePreloads.get(language) === entry) {
         showKnowledgeStatus(result);
       }
       return result;
     }).catch(error => {
       if (resourcePreloads.get(language) === entry) {
         resourcePreloads.delete(language);
-        if ($('language').value === language) knowledgeStatus.textContent = '知识库加载失败，点击开始翻译时将重试。';
+        if (knowledgeStatus && $('language').value === language) knowledgeStatus.textContent = '知识库加载失败，点击开始翻译时将重试。';
       }
       throw error;
     });
@@ -143,26 +145,28 @@
     } catch (e) { if (requestId === promptState.loading) promptMessage(e.message, true); }
   }
   document.querySelectorAll('[data-tab]').forEach(button => button.addEventListener('click', () => {
-    if (button.dataset.tab === 'config' && !$('config-panel').hidden) return;
-    if (button.dataset.tab !== 'config' && !$('config-panel').hidden && promptsDirty() && !window.confirm('提示词有未保存的修改，确定离开吗？')) return;
-    if (button.dataset.tab !== 'config' && !$('config-panel').hidden) { promptState.entries = {}; promptState.loading++; }
+    const configOpen = configPanel && !configPanel.hidden;
+    if (button.dataset.tab === 'config' && configOpen) return;
+    if (configOpen && promptsDirty() && !window.confirm('提示词有未保存的修改，确定离开吗？')) return;
+    if (configOpen) { promptState.entries = {}; promptState.loading++; }
     document.querySelectorAll('[data-tab]').forEach(other => other.setAttribute('aria-selected', String(other === button)));
     $('translate-panel').hidden = button.dataset.tab !== 'translate';
-    if ($('knowledge-panel')) $('knowledge-panel').hidden = button.dataset.tab !== 'knowledge';
-    $('config-panel').hidden = button.dataset.tab !== 'config';
+    if (knowledgePanel) knowledgePanel.hidden = button.dataset.tab !== 'knowledge';
+    if (configPanel) configPanel.hidden = button.dataset.tab !== 'config';
     if (button.dataset.tab === 'config') loadPrompts();
     if (button.dataset.tab === 'knowledge') library.open();
   }));
   let promptLanguage = $('language').value;
   $('language').addEventListener('change', event => {
-    if (!$('config-panel').hidden && promptsDirty() && !window.confirm('提示词有未保存的修改，确定切换语言吗？')) {
+    const configOpen = configPanel && !configPanel.hidden;
+    if (configOpen && promptsDirty() && !window.confirm('提示词有未保存的修改，确定切换语言吗？')) {
       $('language').value = promptLanguage; event.stopImmediatePropagation(); return;
     }
     if (promptLanguage !== $('language').value) resourcePreloads.clear();
     promptLanguage = $('language').value;
-    if (!$('config-panel').hidden) loadPrompts();
+    if (configOpen) loadPrompts();
     library?.languageChanged();
-    if (library) preloadResources(promptLanguage).catch(() => {});
+    if (library && !accessManaged) preloadResources(promptLanguage).catch(() => {});
   });
   window.addEventListener('beforeunload', event => { if (promptsDirty()) { event.preventDefault(); event.returnValue = ''; } });
   const inputButtons = [...document.querySelectorAll('[data-input]')];
@@ -564,7 +568,7 @@
     try {
       const payload = jobPayload();
       setJobBusy(true);
-      if (!isDirect) await preloadResources(payload.language);
+      if (library && !accessManaged) await preloadResources(payload.language);
       const job = await request('/api/jobs', {method:'POST',body:payload});
       state.activeJobId = job.id;
       state.pollGeneration = (state.pollGeneration || 0) + 1;
@@ -643,6 +647,5 @@
     syncTranslationControls();
     previousLanguageName = current;
   });
-  if (isDirect) return;
-  preloadResources($('language').value).catch(() => {});
+  if (library && !accessManaged) preloadResources($('language').value).catch(() => {});
 })();

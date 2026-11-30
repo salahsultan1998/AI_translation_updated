@@ -145,7 +145,8 @@ def _load_rows(project, language, settings, *, client=None, refresh=False):
     game = project['database_id'].lower().strip()
     lang = language['database_name'].lower().strip()
     path = _version_path(game, settings)
-    scope = (str(path), lang, anonymous, _fingerprint(token or ''), 'knowledge-v3')
+    scope = (str(path), lang, anonymous, _fingerprint(token or ''), 'knowledge-v3',
+             bool(settings.get('_workspace_access')))
     disk_key = _fingerprint(json.dumps(scope))
     if not ttl:
         with _LOCK:
@@ -208,12 +209,12 @@ def load_resources(project, language, settings):
     return entries['terms'], entries['memory'], ''
 
 
-def preload_resources(project, language, settings, *, include_lists=False, refresh=False):
+def preload_resources(project, language, settings, *, include_lists=False, refresh=False, editable_by_kind=None):
     started = time.perf_counter()
     client = None
-    if include_lists:
+    if include_lists and editable_by_kind is None:
         from .database import ProjectDatabase
-        from .knowledge import KnowledgeError, PAGE_SIZE, access
+        from .knowledge import KnowledgeError, access
         token = settings.get('access_token')
         if not token:
             raise KnowledgeError('请登录有项目权限的账号后使用知识库。', 403)
@@ -224,6 +225,8 @@ def preload_resources(project, language, settings, *, include_lists=False, refre
     counts = {'terms': 0, 'memory': 0}
     libraries = {'terms': [], 'memory': []} if include_lists else None
     for row in rows:
+        if editable_by_kind is not None and row['kind'] not in editable_by_kind:
+            continue
         if row['status'] == 'active':
             counts[row['kind']] += 1
         if libraries is not None:
@@ -234,7 +237,10 @@ def preload_resources(project, language, settings, *, include_lists=False, refre
     logging.getLogger(__name__).info('Knowledge preload completed: project=%s language=%s %s',
                                    project['id'], language['id'], result)
     if include_lists:
-        result.update(libraries=libraries, editable=editable, page_size=PAGE_SIZE)
+        from .knowledge import PAGE_SIZE
+        result.update(libraries=libraries, editable=editable if editable_by_kind is None else False, page_size=PAGE_SIZE)
+        if editable_by_kind is not None:
+            result['editable_by_kind'] = editable_by_kind
     return result
 
 
@@ -244,8 +250,11 @@ def _fetch_rows(game, lang, token, anonymous, settings, client=None):
         from .knowledge import KnowledgeError, access
         if anonymous and not token:
             raise KnowledgeError('请登录有项目权限的账号后使用知识库。', 403)
-        client = ProjectDatabase(token, allow_anonymous=anonymous).client
-        access(client, game)
+        if settings.get('_workspace_access'):
+            client = ProjectDatabase.for_server().client
+        else:
+            client = ProjectDatabase(token, allow_anonymous=anonymous).client
+            access(client, game)
 
     rows, page_size = [], 1000
     while True:

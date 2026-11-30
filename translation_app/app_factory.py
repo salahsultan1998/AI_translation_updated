@@ -7,7 +7,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 from flask import Flask, g, jsonify, redirect, request, session, url_for
 
-from .auth_config import auth_enabled
+from .auth_config import auth_enabled, workspace_access_enabled
 from .services.supabase_auth import SupabaseAuth
 from .web.auth import SessionStore, auth
 
@@ -22,6 +22,7 @@ def create_app(test_config=None):
                       SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE='Lax',
                       SESSION_COOKIE_SECURE=os.environ.get('LOCATOOL_SECURE_COOKIES', '').lower() in {'1', 'true', 'yes'},
                       AUTH_ENABLED=auth_enabled(),
+                      WORKSPACE_ACCESS_ENABLED=workspace_access_enabled(),
                       SESSION_IDLE_SECONDS=8 * 60 * 60)
     if test_config:
         app.config.update(test_config)
@@ -93,9 +94,13 @@ def create_app(test_config=None):
     def too_large(_error):
         return jsonify(error='文件过大，请上传不超过 25 MB 的文件。'), 413
 
+    from .services.workspace_access import WorkspaceDenied
+    from .web.admin_access import admin_access
     from .web.pages import pages
     from .web.api import api
+    app.register_error_handler(WorkspaceDenied, lambda error: (str(error), 403))
     app.register_blueprint(auth)
     app.register_blueprint(pages)
     app.register_blueprint(api)
+    app.register_blueprint(admin_access)
     return app

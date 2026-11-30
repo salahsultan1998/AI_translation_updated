@@ -1,0 +1,214 @@
+{% extends "base.html" %}
+{% block title %}权限管理 · AI 本地化工作台{% endblock %}
+{% block styles %}<link rel="stylesheet" href="{{ url_for('static', filename='css/admin-access.css') }}">{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/admin-access.js') }}" defer></script>{% endblock %}
+
+{% macro project_name(project) %}
+  <span class="admin-project">
+    <span class="project-icon admin-project-icon" aria-hidden="true">
+      {% if project.icon %}
+      <img src="{{ url_for('static', filename=project.icon) }}" width="28" height="28" alt="">
+      {% else %}
+      {{ project.name[:1] }}
+      {% endif %}
+    </span>
+    <span>{{ project.name }}</span>
+  </span>
+{% endmacro %}
+
+{% macro level_select(project, name, label, value) %}
+  <label>
+    <span class="admin-cell-label">{{ label }}</span>
+    <select name="{{ name }}_{{ project.id }}" aria-label="{{ project.name }} {{ label }}" data-project-option>
+      {% for level, text in [('none', '不开放'), ('read', '只读'), ('manage', '可管理')] %}
+      <option value="{{ level }}"{% if value == level %} selected{% endif %}>{{ text }}</option>
+      {% endfor %}
+    </select>
+  </label>
+{% endmacro %}
+
+{% block content %}
+{% set level_names = {'none': '不开放', 'read': '只读', 'manage': '可管理'} %}
+<main class="admin-access" aria-labelledby="admin-access-title">
+  <a class="back-link" href="{{ url_for('pages.projects') }}"><span class="chevron" aria-hidden="true"></span>所有工作区</a>
+  <header class="admin-heading">
+    <h1 class="title" id="admin-access-title">权限管理</h1>
+    <button type="button" id="admin-create-open" aria-haspopup="dialog" aria-controls="admin-create-dialog"><span aria-hidden="true">＋</span>创建账号</button>
+  </header>
+
+  {% if notice %}<div class="notice success" role="status">{{ notice }}</div>{% endif %}
+  {% if error and not open_create %}<div class="notice error" role="alert">{{ error }}</div>{% endif %}
+
+  <div class="admin-layout">
+    <aside class="panel admin-users" aria-labelledby="admin-users-title">
+      <h2 id="admin-users-title">用户列表</h2>
+      <form class="admin-search" method="get" action="{{ url_for('admin_access.index') }}" role="search" aria-label="搜索团队账号">
+        <label class="sr-only" for="admin-user-query">邮箱</label>
+        <input id="admin-user-query" name="q" type="search" value="{{ q }}" placeholder="搜索邮箱" maxlength="254">
+        <button class="secondary" type="submit">搜索</button>
+      </form>
+      {% if accounts %}
+      <ul class="admin-user-list">
+        {% for account in accounts %}
+        <li>
+          <a class="admin-user" href="{{ url_for('admin_access.index', user=account.id, q=q or none) }}"{% if selected and selected.id == account.id %} aria-current="page"{% endif %}>
+            <span class="admin-avatar" aria-hidden="true">{{ account.email[:1]|upper }}</span>
+            <span class="admin-identity">
+              <bdi>{{ account.email }}</bdi>
+              <span class="small muted">{{ '管理员' if account.is_admin else '普通用户' }}</span>
+            </span>
+          </a>
+        </li>
+        {% endfor %}
+      </ul>
+      {% else %}
+      <p class="small muted admin-empty">{{ '没有找到匹配的账号。' if q else '暂无团队账号。' }}</p>
+      {% endif %}
+    </aside>
+
+    <section class="panel admin-detail" aria-labelledby="admin-detail-title">
+      {% if selected %}
+      <header class="admin-detail-heading">
+        <div class="admin-avatar" aria-hidden="true">{{ selected.email[:1]|upper }}</div>
+        <div class="admin-identity">
+          <h2 id="admin-detail-title"><bdi>{{ selected.email }}</bdi></h2>
+          <span class="small muted">{{ '管理员' if selected.is_admin else '普通用户' }}</span>
+        </div>
+      </header>
+
+      <section class="admin-overview" aria-labelledby="admin-overview-title">
+        <h3 id="admin-overview-title">已授权项目</h3>
+        {% if selected.is_admin and projects %}
+        <p class="small muted">管理员拥有所有项目的管理权限。</p>
+        {% endif %}
+        {% set visible_projects = projects if selected.is_admin else projects|selectattr('id', 'in', permissions)|list %}
+        {% if visible_projects %}
+        <ul class="admin-project-list">
+          {% for project in visible_projects %}
+          <li>
+            {{ project_name(project) }}
+            {% if selected.is_admin %}
+            <span class="small muted">{{ '翻译 · 可改提示词' if project.direct else '翻译 · 术语库可管理 · 历史翻译可管理 · 可改提示词' }}</span>
+            {% else %}
+            {% set grant = permissions[project.id] %}
+            <span class="small muted">
+              {% if grant.terms_access == 'none' and grant.memory_access == 'none' and not grant.can_edit_prompts %}
+              仅翻译
+              {% else %}
+              翻译{% if not project.direct and grant.terms_access != 'none' %} · 术语库{{ level_names[grant.terms_access] }}{% endif %}{% if not project.direct and grant.memory_access != 'none' %} · 历史翻译{{ level_names[grant.memory_access] }}{% endif %}{% if grant.can_edit_prompts %} · 可改提示词{% endif %}
+              {% endif %}
+            </span>
+            {% endif %}
+          </li>
+          {% endfor %}
+        </ul>
+        {% else %}
+        <p class="small muted admin-empty">暂无已授权项目。</p>
+        {% endif %}
+      </section>
+
+      {% if not selected.is_admin and projects %}
+      <details class="admin-editor" id="admin-permission-editor"{% if error and not open_create %} open{% endif %}>
+        <summary class="button secondary">编辑项目权限</summary>
+        <form class="admin-permission-form" method="post" action="{{ url_for('admin_access.save') }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <input type="hidden" name="user_id" value="{{ selected.id }}">
+          <input type="hidden" name="q" value="{{ q }}">
+          <p class="small muted" id="admin-matrix-help">开启「使用项目」后，用户可进入该项目翻译。术语库、历史翻译和提示词权限可单独设置。</p>
+          <div class="admin-matrix">
+            <table aria-label="项目授权" aria-describedby="admin-matrix-help" role="table">
+              <thead role="rowgroup">
+                <tr role="row">
+                  <th role="columnheader" scope="col">项目</th>
+                  <th role="columnheader" scope="col">使用项目</th>
+                  <th role="columnheader" scope="col">术语库</th>
+                  <th role="columnheader" scope="col">历史翻译</th>
+                  <th role="columnheader" scope="col">可改提示词</th>
+                </tr>
+              </thead>
+              <tbody role="rowgroup">
+                {% for project in projects %}
+                {% set grant = permissions.get(project.id) %}
+                <tr role="row" data-project-row>
+                  <th role="rowheader" scope="row">{{ project_name(project) }}</th>
+                  <td role="cell">
+                    <label class="admin-check">
+                      <input type="checkbox" name="use_{{ project.id }}" value="on" aria-label="{{ project.name }} 使用项目" data-project-access{% if grant is not none %} checked{% endif %}>
+                      <span class="admin-cell-label">使用项目</span>
+                    </label>
+                  </td>
+                  {% if project.direct %}
+                  <td role="cell" class="admin-matrix-na"><span class="admin-cell-label" aria-hidden="true">术语库</span><span aria-hidden="true">—</span><span class="sr-only">不适用</span></td>
+                  <td role="cell" class="admin-matrix-na"><span class="admin-cell-label" aria-hidden="true">历史翻译</span><span aria-hidden="true">—</span><span class="sr-only">不适用</span></td>
+                  {% else %}
+                  <td role="cell">{{ level_select(project, 'terms', '术语库', grant.terms_access if grant is not none else 'none') }}</td>
+                  <td role="cell">{{ level_select(project, 'memory', '历史翻译', grant.memory_access if grant is not none else 'none') }}</td>
+                  {% endif %}
+                  <td role="cell">
+                    <label class="admin-check">
+                      <input type="checkbox" name="prompt_{{ project.id }}" value="on" aria-label="{{ project.name }} 可改提示词" data-project-option{% if grant and grant.can_edit_prompts %} checked{% endif %}>
+                      <span class="admin-cell-label">可改提示词</span>
+                    </label>
+                  </td>
+                </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+          <div class="admin-form-actions">
+            <a class="button secondary" href="{{ url_for('admin_access.index', user=selected.id, q=q or none) }}">取消</a>
+            <button type="submit">保存权限</button>
+          </div>
+        </form>
+      </details>
+      {% endif %}
+      {% else %}
+      <h2 id="admin-detail-title">用户权限</h2>
+      <p class="muted small admin-empty">从用户列表选择一个账号查看权限。</p>
+      {% endif %}
+    </section>
+  </div>
+
+  <dialog class="admin-create-dialog" id="admin-create-dialog" aria-labelledby="admin-create-title"{% if open_create %} data-open{% endif %}>
+    <form method="post" action="{{ url_for('admin_access.create') }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="q" value="{{ q }}">
+      {% if selected %}<input type="hidden" name="user_id" value="{{ selected.id }}">{% endif %}
+      <header class="admin-dialog-heading">
+        <h2 id="admin-create-title">创建账号</h2>
+        <button class="text-button" type="button" aria-label="关闭" data-close-create><span aria-hidden="true">×</span></button>
+      </header>
+      <div class="admin-dialog-body">
+        {% if open_create and error %}<div class="notice error" role="alert">{{ error }}</div>{% endif %}
+        <label>团队邮箱
+          <input type="email" name="email" value="{{ entered_email|default('', true) }}" placeholder="name@example.com" autocomplete="email" maxlength="254" required{% if not entered_email %} autofocus{% endif %}>
+        </label>
+        <div class="admin-password">
+          <label>初始密码
+            <input id="admin-create-password" type="password" name="password" autocomplete="new-password" required{% if entered_email %} autofocus{% endif %}>
+          </label>
+          <label class="admin-check"><input id="admin-toggle-password" type="checkbox" aria-controls="admin-create-password">显示密码</label>
+        </div>
+        {% if projects %}
+        <fieldset class="admin-assignment">
+          <legend>允许使用的项目</legend>
+          <p class="small muted">选中的项目会开通翻译权限，其他权限可在账号创建后设置。</p>
+          <div class="admin-project-options">
+            {% for project in projects %}
+            <label class="admin-check">
+              <input type="checkbox" name="project_ids" value="{{ project.id }}"{% if project.id in checked_projects|default([], true) %} checked{% endif %}>
+              {{ project_name(project) }}
+            </label>
+            {% endfor %}
+          </div>
+        </fieldset>
+        {% endif %}
+      </div>
+      <footer class="admin-form-actions admin-dialog-footer">
+        <button class="secondary" type="button" data-close-create>取消</button>
+        <button type="submit">创建账号</button>
+      </footer>
+    </form>
+  </dialog>
+</main>
+{% endblock %}

@@ -4,27 +4,27 @@
     <span class="knowledge-language" id="kb-language"></span>
   </div>
   <div class="knowledge-tabs" role="tablist" aria-label="知识库类型">
-    <button type="button" role="tab" id="kb-terms" aria-controls="kb-library" aria-selected="true" data-kind="terms">术语库</button>
-    <button type="button" role="tab" id="kb-memory" aria-controls="kb-library" aria-selected="false" data-kind="memory" tabindex="-1">历史翻译</button>
+    {% if show_terms %}<button type="button" role="tab" id="kb-terms" aria-controls="kb-library" aria-selected="true" data-kind="terms">术语库</button>{% endif %}
+    {% if show_memory %}<button type="button" role="tab" id="kb-memory" aria-controls="kb-library" aria-selected="{{ 'false' if show_terms else 'true' }}" data-kind="memory"{% if show_terms %} tabindex="-1"{% endif %}>历史翻译</button>{% endif %}
   </div>
 
-  <div id="kb-library" role="tabpanel" aria-labelledby="kb-terms">
+  <div id="kb-library" role="tabpanel" aria-labelledby="{{ 'kb-terms' if show_terms else 'kb-memory' }}">
     <div class="knowledge-heading">
       <div>
-        <h3 id="kb-title">术语库</h3>
-        <p class="muted small" id="kb-description">项目内统一使用的词语和短语</p>
+        <h3 id="kb-title">{{ '术语库' if show_terms else '历史翻译' }}</h3>
+        <p class="muted small"><span id="kb-read-only" hidden>只读 · </span><span id="kb-description">{{ '项目内统一使用的词语和短语' if show_terms else '由团队手动收录的整句译文' }}</span></p>
       </div>
       <div class="knowledge-actions" id="kb-write-actions" hidden>
         <button type="button" class="secondary compact" id="kb-paste">批量粘贴</button>
         <button type="button" class="secondary compact" id="kb-import">导入文件</button>
-        <button type="button" class="compact" id="kb-new">新增术语</button>
+        <button type="button" class="compact" id="kb-new">{{ '新增术语' if show_terms else '新增历史翻译' }}</button>
       </div>
     </div>
     <div id="kb-error" class="notice error" role="alert" hidden></div>
     <div id="kb-notice" class="notice success" role="status" hidden></div>
     <div class="knowledge-data">
       <div class="knowledge-filters">
-        <label class="knowledge-search"><span class="sr-only">搜索知识库</span><input type="search" id="kb-search" placeholder="搜索原文、译文或 Key" maxlength="300"></label>
+        <label class="knowledge-search"><span class="sr-only">搜索知识库</span><input type="search" id="kb-search" placeholder="{{ '搜索原文或译文' if show_terms else '搜索原文、译文或 Key' }}" maxlength="300"></label>
         <label><span class="sr-only">适用场景</span><select id="kb-scenes"><option value="">全部场景</option></select></label>
         <label><span class="sr-only">状态</span>
           <select id="kb-filter"><option value="current">未归档</option><option value="active">可用</option><option value="pending">待确认</option><option value="archived">已归档</option></select>
@@ -46,9 +46,9 @@
       <div class="knowledge-table-wrap">
         <table class="knowledge-table" aria-label="知识库条目">
           <thead><tr>
-            <th class="knowledge-select" scope="col"><label><input type="checkbox" id="kb-select-page" aria-label="选择本页全部条目" disabled></label></th>
-            <th scope="col" id="kb-source-heading">原文术语</th>
-            <th scope="col" id="kb-target-heading">标准译法</th>
+            <th class="knowledge-select" scope="col" hidden><label><input type="checkbox" id="kb-select-page" aria-label="选择本页全部条目" disabled></label></th>
+            <th scope="col" id="kb-source-heading">{{ '原文术语' if show_terms else '原文' }}</th>
+            <th scope="col" id="kb-target-heading">{{ '标准译法' if show_terms else '译文' }}</th>
             <th scope="col" class="knowledge-scene">适用场景</th>
             <th scope="col" class="knowledge-state">状态</th>
             <th scope="col" class="knowledge-date">最近更新</th>

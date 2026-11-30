@@ -33,15 +33,25 @@ Flask 多项目翻译工作台。用户选择项目或「直接翻译」，在�
 
 先备份 Supabase，并暂停旧版写入。在已有 `public.glossaries` 和 `public.translation_memory` 的环境运行 [知识库迁移](supabase/migrations/20261125093234_knowledge_management.sql)。迁移复制两张表的原有条目，包括未挂载的 DM_03，并保留原表供管理员核对。新版 Web、Worker 和外部 API 一起切换。原表的匿名及普通用户授权会被收回。
 
-项目权限由管理员在 `public.knowledge_project_members` 配置。使用旧知识库的项目数据库 ID（小写），如 `tarbi3a_baloot`、`baloot_challenges`、`sawa`、`s06`。编辑账号使用 `can_edit=true`，仅查询或外部翻译 API 账号使用 `false`。示例中请替换项目和邮箱。多个项目分别授权。
+### 工作台账号与项目权限
+
+管理员可以在首页右上角打开「权限管理」，查找 Supabase 里原有的邮箱账号，或用邮箱和初始密码直接创建普通账号。新账号的所选项目默认只开放翻译。术语库和历史翻译可独立设为「不开放」「只读」或「可管理」，提示词权限单独授权。只读账号可以导出已开放的知识库。权限在下一次服务端请求时重新检查。
+
+首次启用时，在维护窗口中完成以下步骤：
+
+1. 核对已有的 `public.knowledge_project_members` 与 `public.prompt_configs`。运行 `supabase/migrations/20261130043938_workspace_permissions.sql`。既有项目成员和知识库读写权限会保留，原有项目编辑者保留对应项目的提示词编辑权限。已有邮箱账号保留「直接翻译」入口，新账号可逐个授权。迁移收紧提示词的数据库读写规则。
+2. 用 Supabase SQL 编辑器给已有的团队账号启用管理员身份。把示例邮箱替换成管理员实际用于登录工作台的邮箱。
 
 ```sql
-insert into public.knowledge_project_members (game_id, user_id, can_edit)
-select 'tarbi3a_baloot', id, true from auth.users where email = 'translator@example.com'
-on conflict (game_id, user_id) do update set can_edit = excluded.can_edit;
+insert into public.workspace_admins (user_id)
+select id from auth.users where lower(email) = lower('admin@example.com')
+on conflict do nothing;
 ```
 
-切换前核对新旧表条目数量，并用编辑账号、只读账号和无权限账号验证访问。需要立即撤销某个账号的翻译缓存访问时，部署环境用 `TRANSLATION_RESOURCE_CACHE_SECONDS=0` 重新验证权限。
+3. 在 Web、Worker 和 FastAPI 的私有服务端环境配置 `LOCATOOL_WORKSPACE_ACCESS_ENABLED=true` 和 `LOCATOOL_SUPABASE_ADMIN_KEY`（Supabase secret key 或兼容的旧版 service_role key）。`SUPABASE_KEY` 继续使用公开的 anon/publishable key。三个服务一起切换，迁移后的旧版本可能无法读取提示词。
+4. 用管理员、仅翻译账号和已有 API Key 验证。API Key 仍使用 `LOCATOOL_API_SUPABASE_EMAIL` 对应账号的项目授权。译文可参考项目的有效术语和历史翻译，业务账号只在已授权时才能查询或导出知识库。
+
+配置游戏项目时，保持项目 ID 与数据库项目 ID 的小写形式一致。提示词和知识库的授权规则据此识别同一个项目。
 
 ## 本地运行
 
@@ -177,7 +187,7 @@ config/projects/sawa/languages/arabic/
   instructions.md    # Instructions：游戏风格、语气及此语言的翻译要求
 ```
 
-开启登录后，团队成员通过工作区「配置」读取和保存共享提示词。保存只更新 Supabase；部署或拉取 Git 更新不会覆盖数据库内容。此权限模型用于关闭公开注册的 Supabase 项目。关闭登录仅用于本地开发，「配置」显示只读文件内容。生产环境缺少提示词或 Supabase 请求失败时会报错，避免翻译任务使用错误的规则。
+启用工作台权限后，拥有提示词权限的团队成员通过工作区「配置」读取和保存共享提示词。保存只更新 Supabase；部署或拉取 Git 更新不会覆盖数据库内容。此权限模型用于关闭公开注册的 Supabase 项目。关闭登录仅用于本地开发，「配置」显示只读文件内容。生产环境缺少提示词或 Supabase 请求失败时会报错，避免翻译任务使用错误的规则。
 
 各项目、各语言使用独立的提示词，修改 Sawa 阿拉伯语不会影响 Sawa 土耳其语或其他项目。Python 仍验证 JSON、行号和变量标签，删除 system 提示词中的必要规则可能导致返回内容未通过校验。
 

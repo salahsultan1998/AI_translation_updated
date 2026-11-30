@@ -16,12 +16,12 @@
     return item;
   };
 
-  window.createKnowledgeLibrary = ({ panel, projectId, language, request, snapshot, changed }) => {
+  window.createKnowledgeLibrary = ({ panel, projectId, language, request, snapshot, changed, accessManaged }) => {
     const $ = id => document.getElementById('kb-' + id);
     const tabs = [...panel.querySelectorAll('[data-kind]')];
     const form = $('form');
     const selected = new Map();
-    const state = { kind: 'terms', language: language.value, page: 1, pages: 1, rows: [],
+    const state = { kind: tabs[0].dataset.kind, language: language.value, page: 1, pages: 1, rows: [],
       editable: false, loading: false, sequence: 0, writing: false, reading: false };
     let noticeTimer, editing, importFile, plan, importMode, importSequence = 0;
     const path = (part = '') => `/api/projects/${encodeURIComponent(projectId)}/knowledge/${state.kind}/${part}`;
@@ -73,6 +73,7 @@
         const tr = node('tr');
         const checkCell = tr.insertCell();
         checkCell.className = 'knowledge-select';
+        checkCell.hidden = !state.editable;
         if (state.editable) {
           const label = node('label');
           const input = node('input');
@@ -114,11 +115,13 @@
         return tr;
       });
       $('rows').replaceChildren(...records);
+      $('select-page').closest('th').hidden = !state.editable;
       syncSelection();
     }
 
     async function snapshotPage(kind, search) {
-      const { libraries, editable, page_size } = await snapshot(search.get('language'));
+      const { libraries, editable, editable_by_kind: editRights, page_size } = await snapshot(search.get('language'));
+      if (!libraries[kind]) throw new Error('当前账号无法访问此知识库。');
       const { rows, scenes } = libraries[kind];
       const status = search.get('status');
       const scene = search.get('scene');
@@ -129,7 +132,8 @@
         (!query || row.source.toLowerCase().includes(query) || row.target.toLowerCase().includes(query) ||
           (kind === 'memory' && row.string_key.toLowerCase().includes(query))));
       const start = (Number(search.get('page')) - 1) * page_size;
-      return { editable, page_size, scenes, rows: matching.slice(start, start + page_size), total: matching.length };
+      return { editable: Boolean(editRights ? editRights[kind] : editable), page_size, scenes,
+        rows: matching.slice(start, start + page_size), total: matching.length };
     }
 
     async function load() {
@@ -155,6 +159,7 @@
         if (!state.editable) selected.clear();
         state.rows = result.rows;
         $('write-actions').hidden = !state.editable;
+        $('read-only').hidden = state.editable;
         const scene = $('scenes').value;
         $('scenes').replaceChildren(new Option('全部场景', ''), ...result.scenes.map(value => new Option(value, value)));
         $('scenes').value = result.scenes.includes(scene) ? scene : '';
@@ -175,6 +180,7 @@
         state.rows = [];
         selected.clear();
         $('write-actions').hidden = true;
+        $('read-only').hidden = true;
         $('empty').textContent = '知识库暂时无法加载';
         $('empty').hidden = false;
         $('count').textContent = '';
@@ -205,6 +211,7 @@
       state.language = language.value;
       state.editable = false;
       $('write-actions').hidden = true;
+      $('read-only').hidden = true;
       const info = libraries[kind];
       for (const tab of tabs) {
         const active = tab.dataset.kind === kind;
@@ -481,7 +488,9 @@
       tab.addEventListener('keydown', event => {
         if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
         event.preventDefault();
-        const next = tabs[event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : 1 - index];
+        const step = event.key === 'ArrowLeft' ? -1 : 1;
+        const next = tabs[event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1
+          : (index + step + tabs.length) % tabs.length];
         next.click();
         next.focus();
       });
@@ -567,7 +576,7 @@
     window.addEventListener('pagehide', () => { state.sequence++; });
     window.addEventListener('pageshow', event => {
       if (!event.persisted) return;
-      snapshot(state.language).catch(() => {});
+      if (!accessManaged) snapshot(state.language).catch(() => {});
       if (!panel.hidden) load();
     });
 

@@ -93,14 +93,15 @@ def paste_rows(text):
 
 
 class KnowledgeStore:
-    def __init__(self, db, game, language, kind):
+    def __init__(self, db, game, language, kind, *, editable=None):
         if kind not in KINDS:
             raise ValueError('知识库类型无效。')
         self.db, self.game, self.kind = db, game, kind
+        self.editable = editable
         self.scope = {'p_game': game, 'p_language': language, 'p_kind': kind}
 
     def require_access(self, edit=False):
-        can_edit = access(self.db.client, self.game)
+        can_edit = access(self.db.client, self.game) if self.editable is None else self.editable
         if edit and not can_edit:
             raise KnowledgeError('你只有此项目知识库的读取权限。', 403)
         return can_edit

@@ -13,15 +13,16 @@ from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
 from supabase_auth.errors import AuthApiError
 
-from .auth_config import auth_enabled
+from .auth_config import auth_enabled, workspace_access_enabled
 from .services import translation
 from .services.database import ProjectDatabase
 from .services.knowledge import KnowledgeError, KnowledgeStore
-from .services.projects import list_languages, list_projects, validate_selection
+from .services.projects import get_project, list_languages, list_projects, validate_selection
 from .services.prompt_editor import PromptUnavailable, prompt_settings, read_prompts
 from .services.settings import DEFAULT_BATCH_SIZE, translation_settings
 from .services.supabase_auth import SupabaseAuth
 from .services.translation_state import TranslationValidationError, check_cancelled
+from .services.workspace_access import WorkspaceAccess, WorkspaceDenied
 
 load_dotenv(Path(__file__).resolve().parents[1] / '.env')
 docs_enabled = os.getenv('LOCATOOL_API_DOCS', '').strip().lower() == 'true'
@@ -120,6 +121,10 @@ def _translate(request, api_key, authorization, cancelled):
 
     check_cancelled(settings)
     database = ProjectDatabase(token) if enabled else None
+    if enabled and workspace_access_enabled():
+        WorkspaceAccess.load(database.client).require(get_project(project))
+        database = ProjectDatabase.for_server()
+        settings['_workspace_access'] = True
     settings.update(prompt_settings(read_prompts(project, language, database)), access_token=token)
     translated = translation.translate_rows(rows, project, language, settings)
     items = []
@@ -145,8 +150,10 @@ def _knowledge_export(request, api_key, authorization, cancelled, kind):
     if project['direct']:
         raise HTTPException(400, '直接翻译没有项目知识库')
     check_cancelled(settings)
-    store = KnowledgeStore(ProjectDatabase(token), project['database_id'].strip().lower(),
-                           language['database_name'].strip().lower(), kind)
+    database = ProjectDatabase(token)
+    editable = WorkspaceAccess.load(database.client).knowledge(project, kind) if workspace_access_enabled() else None
+    store = KnowledgeStore(database, project['database_id'].strip().lower(),
+                           language['database_name'].strip().lower(), kind, editable=editable)
     store.require_access()
     fields = ('source', 'target', 'scene', 'note')
     key = 'terms'
@@ -170,6 +177,8 @@ async def _export_knowledge(request, x_api_key, authorization, kind):
         raise
     except KnowledgeError as error:
         raise HTTPException(error.status, str(error)) from None
+    except WorkspaceDenied as error:
+        raise HTTPException(403, str(error)) from None
     except Exception as error:
         _logger.warning('Knowledge export API failed: %s', type(error).__name__)
         raise HTTPException(502, '知识库读取失败，请稍后重试') from None
@@ -207,6 +216,8 @@ async def translate(request: TranslateRequest, x_api_key: str | None = Header(de
         raise HTTPException(502, str(error)) from None
     except KnowledgeError as error:
         raise HTTPException(error.status, str(error)) from None
+    except WorkspaceDenied as error:
+        raise HTTPException(403, str(error)) from None
     except Exception as error:
         _logger.warning('Translation API failed: %s', type(error).__name__)
         raise HTTPException(502, '翻译失败，请检查输入或稍后重试') from None
