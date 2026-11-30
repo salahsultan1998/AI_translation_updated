@@ -18,6 +18,7 @@
     </div>
     <label class="language-label"><span>目标语言</span><select id="language">{% for lang in project.languages %}<option value="{{ lang.id }}">{{ lang.name }}</option>{% endfor %}</select></label>
   </header>
+  {% if workspace_access_preview %}<p class="notice">当前仅预览项目权限。翻译、知识库和提示词操作将在新版切换后启用。</p>{% endif %}
   <div id="error" class="notice error" role="alert" hidden></div>
   <div id="notice" class="notice success" role="status" hidden></div>
   <div class="workspace-tabs" role="tablist" aria-label="工作区">

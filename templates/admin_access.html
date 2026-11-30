@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}权限管理 · AI 本地化工作台{% endblock %}
-{% block styles %}<link rel="stylesheet" href="{{ url_for('static', filename='css/admin-access.css') }}">{% endblock %}
-{% block scripts %}<script src="{{ url_for('static', filename='js/admin-access.js') }}" defer></script>{% endblock %}
+{% block styles %}<link rel="stylesheet" href="{{ url_for('static', filename='css/admin-access.css', v='batch-1') }}">{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/admin-access.js', v='batch-1') }}" defer></script>{% endblock %}
 
 {% macro project_name(project) %}
   <span class="admin-project">
@@ -33,9 +33,12 @@
   <a class="back-link" href="{{ url_for('pages.projects') }}"><span class="chevron" aria-hidden="true"></span>所有工作区</a>
   <header class="admin-heading">
     <h1 class="title" id="admin-access-title">权限管理</h1>
+    {% if not workspace_access_preview %}
     <button type="button" id="admin-create-open" aria-haspopup="dialog" aria-controls="admin-create-dialog"><span aria-hidden="true">＋</span>创建账号</button>
+    {% endif %}
   </header>
 
+  {% if workspace_access_preview %}<p class="notice">待上线权限。你可以为现有账号保存项目授权，权限会在新版切换后生效。</p>{% endif %}
   {% if notice %}<div class="notice success" role="status">{{ notice }}</div>{% endif %}
   {% if error and not open_create %}<div class="notice error" role="alert">{{ error }}</div>{% endif %}
 
@@ -47,8 +50,7 @@
         <input id="admin-user-query" name="q" type="search" value="{{ q }}" placeholder="搜索邮箱" maxlength="254">
         <button class="secondary" type="submit">搜索</button>
       </form>
-      {% if accounts %}
-      <ul class="admin-user-list">
+      <ul id="admin-user-list" class="admin-user-list"{% if not accounts %} hidden{% endif %}>
         {% for account in accounts %}
         <li>
           <a class="admin-user" href="{{ url_for('admin_access.index', user=account.id, q=q or none) }}"{% if selected and selected.id == account.id %} aria-current="page"{% endif %}>
@@ -61,59 +63,60 @@
         </li>
         {% endfor %}
       </ul>
-      {% else %}
-      <p class="small muted admin-empty">{{ '没有找到匹配的账号。' if q else '暂无团队账号。' }}</p>
-      {% endif %}
+      <p id="admin-users-empty" class="small muted admin-empty"{% if accounts %} hidden{% endif %}>{{ '没有找到匹配的账号。' if q else '暂无团队账号。' }}</p>
     </aside>
 
-    <section class="panel admin-detail" aria-labelledby="admin-detail-title">
-      {% if selected %}
-      <header class="admin-detail-heading">
-        <div class="admin-avatar" aria-hidden="true">{{ selected.email[:1]|upper }}</div>
+    <section class="panel admin-detail" aria-label="用户权限">
+      <header id="admin-selected-heading" class="admin-detail-heading"{% if not selected %} hidden{% endif %}>
+        <div id="admin-selected-avatar" class="admin-avatar" aria-hidden="true">{{ selected.email[:1]|upper if selected else '' }}</div>
         <div class="admin-identity">
-          <h2 id="admin-detail-title"><bdi>{{ selected.email }}</bdi></h2>
-          <span class="small muted">{{ '管理员' if selected.is_admin else '普通用户' }}</span>
+          <h2 id="admin-detail-title"><bdi>{{ selected.email if selected else '' }}</bdi></h2>
+          <span id="admin-selected-role" class="small muted">{{ '管理员' if selected and selected.is_admin else '普通用户' }}</span>
         </div>
       </header>
 
-      <section class="admin-overview" aria-labelledby="admin-overview-title">
+      <div id="admin-editor-problem" class="notice error" hidden>
+        <p id="admin-editor-message" role="status"></p>
+        <div class="admin-form-actions" id="admin-conflict-actions" hidden>
+          <button type="button" class="secondary" id="admin-use-latest">使用最新权限</button>
+          <button type="button" id="admin-keep-changes">保留我的修改</button>
+        </div>
+      </div>
+
+      <section id="admin-overview" class="admin-overview" aria-labelledby="admin-overview-title"{% if not selected %} hidden{% endif %}>
         <h3 id="admin-overview-title">已授权项目</h3>
-        {% if selected.is_admin and projects %}
-        <p class="small muted">管理员拥有所有项目的管理权限。</p>
-        {% endif %}
-        {% set visible_projects = projects if selected.is_admin else projects|selectattr('id', 'in', permissions)|list %}
-        {% if visible_projects %}
+        <p id="admin-all-projects" class="small muted"{% if not selected or not selected.is_admin or not projects %} hidden{% endif %}>管理员拥有所有项目的管理权限。</p>
+        {% set visible_projects = projects if selected and selected.is_admin else projects|selectattr('id', 'in', permissions)|list %}
         <ul class="admin-project-list">
-          {% for project in visible_projects %}
-          <li>
+          {% for project in projects %}
+          {% set grant = permissions.get(project.id) %}
+          <li data-overview-project="{{ project.id }}"{% if project not in visible_projects %} hidden{% endif %}>
             {{ project_name(project) }}
-            {% if selected.is_admin %}
-            <span class="small muted">{{ '翻译 · 可改提示词' if project.direct else '翻译 · 术语库可管理 · 历史翻译可管理 · 可改提示词' }}</span>
-            {% else %}
-            {% set grant = permissions[project.id] %}
-            <span class="small muted">
+            <span class="small muted" data-project-summary>
+              {% if selected and selected.is_admin %}
+              {{ '翻译 · 可改提示词' if project.direct else '翻译 · 术语库可管理 · 历史翻译可管理 · 可改提示词' }}
+              {% elif grant %}
               {% if grant.terms_access == 'none' and grant.memory_access == 'none' and not grant.can_edit_prompts %}
               仅翻译
               {% else %}
               翻译{% if not project.direct and grant.terms_access != 'none' %} · 术语库{{ level_names[grant.terms_access] }}{% endif %}{% if not project.direct and grant.memory_access != 'none' %} · 历史翻译{{ level_names[grant.memory_access] }}{% endif %}{% if grant.can_edit_prompts %} · 可改提示词{% endif %}
               {% endif %}
+              {% endif %}
             </span>
-            {% endif %}
           </li>
           {% endfor %}
         </ul>
-        {% else %}
-        <p class="small muted admin-empty">暂无已授权项目。</p>
-        {% endif %}
+        <p id="admin-projects-empty" class="small muted admin-empty"{% if visible_projects %} hidden{% endif %}>暂无已授权项目。</p>
       </section>
 
-      {% if not selected.is_admin and projects %}
-      <details class="admin-editor" id="admin-permission-editor"{% if error and not open_create %} open{% endif %}>
+      {% if projects %}
+      <details class="admin-editor" id="admin-permission-editor"{% if not selected or selected.is_admin %} hidden{% endif %}{% if error and not open_create %} open{% endif %}>
         <summary class="button secondary">编辑项目权限</summary>
         <form class="admin-permission-form" method="post" action="{{ url_for('admin_access.save') }}">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-          <input type="hidden" name="user_id" value="{{ selected.id }}">
+          <input type="hidden" name="user_id" value="{{ selected.id if selected else '' }}">
           <input type="hidden" name="q" value="{{ q }}">
+          <input type="hidden" name="baseline" value='{{ baseline|default(none)|tojson }}'>
           <p class="small muted" id="admin-matrix-help">开启「使用项目」后，用户可进入该项目翻译。术语库、历史翻译和提示词权限可单独设置。</p>
           <div class="admin-matrix">
             <table aria-label="项目授权" aria-describedby="admin-matrix-help" role="table">
@@ -129,7 +132,7 @@
               <tbody role="rowgroup">
                 {% for project in projects %}
                 {% set grant = permissions.get(project.id) %}
-                <tr role="row" data-project-row>
+                <tr role="row" data-project-row="{{ project.id }}">
                   <th role="rowheader" scope="row">{{ project_name(project) }}</th>
                   <td role="cell">
                     <label class="admin-check">
@@ -155,20 +158,36 @@
               </tbody>
             </table>
           </div>
-          <div class="admin-form-actions">
-            <a class="button secondary" href="{{ url_for('admin_access.index', user=selected.id, q=q or none) }}">取消</a>
-            <button type="submit">保存权限</button>
+          <div class="admin-form-actions" id="admin-single-save-actions">
+            <a class="button secondary" href="{{ url_for('admin_access.index', user=selected.id if selected else none, q=q or none) }}">取消</a>
+            <button type="submit">{{ '保存待上线权限' if workspace_access_preview else '保存权限' }}</button>
           </div>
         </form>
       </details>
       {% endif %}
-      {% else %}
-      <h2 id="admin-detail-title">用户权限</h2>
-      <p class="muted small admin-empty">从用户列表选择一个账号查看权限。</p>
-      {% endif %}
+      <div id="admin-selected-empty"{% if selected %} hidden{% endif %}>
+        <h2>用户权限</h2>
+        <p class="muted small admin-empty">从用户列表选择一个账号查看权限。</p>
+      </div>
     </section>
   </div>
 
+  {% if editor_data is defined and editor_data is not none %}
+  <script type="application/json" id="admin-editor-data" data-save-url="{{ url_for('admin_access.save_batch') }}"
+    data-index-url="{{ url_for('admin_access.index') }}">{{ editor_data|tojson }}</script>
+  <div class="panel admin-batch-actions" id="admin-batch-actions" hidden>
+    <div class="admin-batch-info">
+      <span id="admin-pending-count" class="small" aria-live="polite"></span>
+      <span id="admin-save-feedback" class="small muted" role="status"></span>
+    </div>
+    <div class="admin-form-actions">
+      <button type="button" class="secondary" id="admin-discard-all">取消修改</button>
+      <button type="button" id="admin-save-all">{{ '保存待上线权限' if workspace_access_preview else '保存全部修改' }}</button>
+    </div>
+  </div>
+  {% endif %}
+
+  {% if not workspace_access_preview %}
   <dialog class="admin-create-dialog" id="admin-create-dialog" aria-labelledby="admin-create-title"{% if open_create %} data-open{% endif %}>
     <form method="post" action="{{ url_for('admin_access.create') }}">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -210,5 +229,6 @@
       </footer>
     </form>
   </dialog>
+  {% endif %}
 </main>
 {% endblock %}

@@ -7,7 +7,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 from flask import Flask, g, jsonify, redirect, request, session, url_for
 
-from .auth_config import auth_enabled, workspace_access_enabled
+from .auth_config import auth_enabled, workspace_access_enabled, workspace_access_preview_enabled
 from .services.supabase_auth import SupabaseAuth
 from .web.auth import SessionStore, auth
 
@@ -23,9 +23,13 @@ def create_app(test_config=None):
                       SESSION_COOKIE_SECURE=os.environ.get('LOCATOOL_SECURE_COOKIES', '').lower() in {'1', 'true', 'yes'},
                       AUTH_ENABLED=auth_enabled(),
                       WORKSPACE_ACCESS_ENABLED=workspace_access_enabled(),
+                      WORKSPACE_ACCESS_PREVIEW=workspace_access_preview_enabled(),
                       SESSION_IDLE_SECONDS=8 * 60 * 60)
     if test_config:
         app.config.update(test_config)
+    if app.config['WORKSPACE_ACCESS_PREVIEW'] and not (
+            app.config['AUTH_ENABLED'] and app.config['WORKSPACE_ACCESS_ENABLED']):
+        raise RuntimeError('权限预览需要同时启用登录和工作台权限。')
     private_root = Path(app.config['STORAGE_ROOT'])
     private_root.mkdir(parents=True, exist_ok=True, mode=0o700)
     if not app.config.get('SECRET_KEY'):
@@ -73,11 +77,14 @@ def create_app(test_config=None):
             if request.path.startswith('/api/'):
                 return jsonify(error='登录已过期，请重新登录。'), 401
             return redirect(url_for('auth.login_page'))
+        if app.config['WORKSPACE_ACCESS_PREVIEW'] and request.blueprint == 'api':
+            return jsonify(error='当前仅预览待上线权限，翻译和知识库操作将在上线后启用。'), 403
 
     @app.context_processor
     def globals_for_templates():
         return {'csrf_token': session.get('csrf', ''), 'current_user_email': g.user['email'] if getattr(g, 'user', None) else None,
-                'auth_enabled': app.config['AUTH_ENABLED']}
+                'auth_enabled': app.config['AUTH_ENABLED'],
+                'workspace_access_preview': app.config['WORKSPACE_ACCESS_PREVIEW']}
 
     @app.after_request
     def headers(response):

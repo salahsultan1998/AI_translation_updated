@@ -27,12 +27,14 @@ alter table public.knowledge_project_members
         )
     );
 
-create table public.workspace_admins (
+-- The predeploy preparation may already have created and populated this table.
+create table if not exists public.workspace_admins (
     user_id uuid primary key references auth.users(id) on delete cascade
 );
 alter table public.workspace_admins enable row level security;
 revoke all on public.workspace_admins from public, anon, authenticated, service_role;
 grant select on public.workspace_admins to authenticated, service_role;
+drop policy if exists workspace_admins_self on public.workspace_admins;
 create policy workspace_admins_self on public.workspace_admins for select to authenticated
     using (user_id = (select auth.uid()));
 
@@ -222,5 +224,86 @@ $$;
 revoke all on function public.workspace_replace_permissions(uuid, text[], jsonb)
     from public, anon, authenticated, service_role;
 grant execute on function public.workspace_replace_permissions(uuid, text[], jsonb) to service_role;
+
+create function public.workspace_replace_permissions_if_current(
+    p_user uuid, p_projects text[], p_expected jsonb, p_permissions jsonb
+)
+returns jsonb
+language plpgsql security invoker set search_path = ''
+as $$
+declare
+    current_permissions jsonb;
+begin
+    if p_user is null or p_projects is null
+        or jsonb_typeof(p_expected) is distinct from 'object'
+        or jsonb_typeof(p_permissions) is distinct from 'array' then
+        raise sqlstate 'PT400' using message = 'Invalid workspace permissions';
+    end if;
+
+    -- Use the same lock as single-account replacements so the comparison
+    -- and write stay together even while an older client is saving.
+    perform pg_advisory_xact_lock(hashtextextended(p_user::text, 0));
+    if exists (select 1 from public.workspace_admins where user_id = p_user) then
+        raise sqlstate 'PT403' using message = 'Administrator permissions cannot be changed';
+    end if;
+
+    select coalesce(jsonb_object_agg(m.game_id, jsonb_build_object(
+        'terms_access', coalesce(m.terms_access, case when m.can_edit then 'manage' else 'read' end),
+        'memory_access', coalesce(m.memory_access, case when m.can_edit then 'manage' else 'read' end),
+        'can_edit_prompts', m.can_edit_prompts
+    )), '{}'::jsonb)
+    into current_permissions
+    from public.knowledge_project_members m
+    where m.user_id = p_user and m.game_id = any(p_projects);
+
+    if current_permissions is distinct from p_expected then
+        return jsonb_build_object('saved', false, 'current', current_permissions);
+    end if;
+
+    perform public.workspace_replace_permissions(p_user, p_projects, p_permissions);
+    return jsonb_build_object('saved', true);
+end;
+$$;
+
+revoke all on function public.workspace_replace_permissions_if_current(uuid, text[], jsonb, jsonb)
+    from public, anon, authenticated, service_role;
+grant execute on function public.workspace_replace_permissions_if_current(uuid, text[], jsonb, jsonb) to service_role;
+
+-- Publish the staged permissions in the same transaction as the new rules.
+-- Omitted projects in this scope are revocations, including an empty draft.
+do $$
+declare
+    project_ids constant text[] := array['baloot_challenges', 'direct', 's06', 'sawa', 'tarbi3a_baloot'];
+    draft record;
+    prepared_permissions jsonb;
+begin
+    if to_regclass('public.workspace_permission_drafts') is null then
+        return;
+    end if;
+
+    lock table public.workspace_permission_drafts in share mode;
+    for draft in
+        select d.user_id, d.grants
+        from public.workspace_permission_drafts d
+        where not exists (select 1 from public.workspace_admins a where a.user_id = d.user_id)
+        order by d.user_id
+    loop
+        select coalesce(jsonb_agg(jsonb_build_object(
+            'game_id', entry.game_id,
+            'terms_access', entry.permission -> 'terms_access',
+            'memory_access', entry.permission -> 'memory_access',
+            'can_edit_prompts', entry.permission -> 'can_edit_prompts'
+        ) order by entry.game_id), '[]'::jsonb)
+        into prepared_permissions
+        from jsonb_each(draft.grants) as entry(game_id, permission)
+        where entry.game_id = any(project_ids);
+
+        perform public.workspace_replace_permissions(draft.user_id, project_ids, prepared_permissions);
+    end loop;
+
+    -- Keep the drafts for review and stop the preview from saving stale changes.
+    revoke insert, update on public.workspace_permission_drafts from service_role;
+end;
+$$;
 
 commit;

@@ -9,3 +9,7 @@ def auth_enabled():
 
 def workspace_access_enabled():
     return os.environ.get('LOCATOOL_WORKSPACE_ACCESS_ENABLED', '').strip().lower() in {'1', 'true', 'yes', 'on'}
+
+
+def workspace_access_preview_enabled():
+    return os.environ.get('LOCATOOL_WORKSPACE_ACCESS_PREVIEW', '').strip().lower() in {'1', 'true', 'yes', 'on'}

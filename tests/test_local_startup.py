@@ -27,6 +27,19 @@ class LocalStartupTests(unittest.TestCase):
         thread.assert_not_called()
         flask_run.assert_not_called()
 
+    def test_permission_preview_starts_web_without_worker(self):
+        with (
+            tempfile.TemporaryDirectory() as storage,
+            patch.dict('os.environ', {'LOCATOOL_STORAGE': storage, 'LOCATOOL_AUTH_ENABLED': 'true',
+                                      'LOCATOOL_WORKSPACE_ACCESS_ENABLED': 'true',
+                                      'LOCATOOL_WORKSPACE_ACCESS_PREVIEW': 'true'}),
+            patch('threading.Thread') as thread,
+            patch('flask.Flask.run') as flask_run,
+        ):
+            runpy.run_path(str(Path(__file__).resolve().parents[1] / 'app.py'), run_name='__main__')
+        thread.assert_not_called()
+        flask_run.assert_called_once()
+
 
 if __name__ == '__main__':
     unittest.main()

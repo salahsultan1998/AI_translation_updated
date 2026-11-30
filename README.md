@@ -37,10 +37,10 @@ Flask 多项目翻译工作台。用户选择项目或「直接翻译」，在�
 
 管理员可以在首页右上角打开「权限管理」，查找 Supabase 里原有的邮箱账号，或用邮箱和初始密码直接创建普通账号。新账号的所选项目默认只开放翻译。术语库和历史翻译可独立设为「不开放」「只读」或「可管理」，提示词权限单独授权。只读账号可以导出已开放的知识库。权限在下一次服务端请求时重新检查。
 
-首次启用时，在维护窗口中完成以下步骤：
+#### 上线前在本机配置权限
 
-1. 核对已有的 `public.knowledge_project_members` 与 `public.prompt_configs`。运行 `supabase/migrations/20261130043938_workspace_permissions.sql`。既有项目成员和知识库读写权限会保留，原有项目编辑者保留对应项目的提示词编辑权限。已有邮箱账号保留「直接翻译」入口，新账号可逐个授权。迁移收紧提示词的数据库读写规则。
-2. 用 Supabase SQL 编辑器给已有的团队账号启用管理员身份。把示例邮箱替换成管理员实际用于登录工作台的邮箱。
+1. 确认生产库已有 `public.knowledge_project_members`、`public.knowledge_entries` 和 `public.prompt_configs`。在生产 Supabase 的 SQL Editor 执行 [准备待上线权限](supabase/predeploy/prepare_workspace_permissions.sql)。它给已有的邮箱账号勾选当前五个工作区，沿用已有的知识库读写权限，并把配置存入独立的授权表。旧版服务继续使用原有数据和访问规则。再次执行可补入新注册的账号，并保留之前保存的授权。
+2. 在 SQL Editor 给你已有的线上账号启用管理员身份。把示例邮箱换成你的工作台登录邮箱。
 
 ```sql
 insert into public.workspace_admins (user_id)
@@ -48,8 +48,22 @@ select id from auth.users where lower(email) = lower('admin@example.com')
 on conflict do nothing;
 ```
 
-3. 在 Web、Worker 和 FastAPI 的私有服务端环境配置 `LOCATOOL_WORKSPACE_ACCESS_ENABLED=true` 和 `LOCATOOL_SUPABASE_ADMIN_KEY`（Supabase secret key 或兼容的旧版 service_role key）。`SUPABASE_KEY` 继续使用公开的 anon/publishable key。三个服务一起切换，迁移后的旧版本可能无法读取提示词。
-4. 用管理员、仅翻译账号和已有 API Key 验证。API Key 仍使用 `LOCATOOL_API_SUPABASE_EMAIL` 对应账号的项目授权。译文可参考项目的有效术语和历史翻译，业务账号只在已授权时才能查询或导出知识库。
+3. 本机 `.env` 使用线上 `SUPABASE_URL` 与公开的 `SUPABASE_KEY`，并在新增的 `LOCATOOL_SUPABASE_ADMIN_KEY` 里填该项目的后端 secret key（也支持旧版 service_role key）。密钥留在私有的 `.env` 中。
+4. 在项目目录启动本机 Flask。下面的开关只对这次启动生效。
+
+```bash
+PORT=5016 LOCATOOL_AUTH_ENABLED=true LOCATOOL_SECURE_COOKIES=false \
+LOCATOOL_WORKSPACE_ACCESS_ENABLED=true LOCATOOL_WORKSPACE_ACCESS_PREVIEW=true \
+LOCATOOL_STORAGE=./instance/workspace-preview .venv/bin/python app.py
+```
+
+打开 `http://127.0.0.1:5016/login`，用你的线上账号选择「管理员登录」。权限管理在打开时加载现有账号和授权。可以在名单里切换同事、连续编辑，再点「保存待上线权限」统一提交。保存时如果有另一位管理员改了同一个账号，页面会提示你核对新权限。该模式只配置现有账号的项目授权。
+
+#### 切换正式服务
+
+1. 结束本机的待上线配置。在维护窗口备份生产库，暂停旧版流量，并执行 [工作区权限迁移](supabase/migrations/20261130043938_workspace_permissions.sql)。它把已保存的授权一次写入正式权限表，同时启用新版读写规则。对于只在切换窗口配置权限的部署，也可以直接执行这份迁移，再用上面的 SQL 设置第一个管理员。
+2. 同步部署 Web、Worker 和 FastAPI，在三个服务的私有环境中设置 `LOCATOOL_WORKSPACE_ACCESS_ENABLED=true`、`LOCATOOL_WORKSPACE_ACCESS_PREVIEW=false` 和 `LOCATOOL_SUPABASE_ADMIN_KEY`。部署流程需要显式执行上一步 SQL，Git 推送负责发布代码。
+3. 用管理员、仅翻译账号和已有 API Key 验证。API Key 使用 `LOCATOOL_API_SUPABASE_EMAIL` 对应账号的项目授权，请保留该账号需要的项目权限。译文可参考项目的有效术语和历史翻译，业务账号只在已授权时才能查询或导出知识库。
 
 配置游戏项目时，保持项目 ID 与数据库项目 ID 的小写形式一致。提示词和知识库的授权规则据此识别同一个项目。
 

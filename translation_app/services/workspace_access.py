@@ -1,4 +1,5 @@
 """Live workspace grants and server-side user administration."""
+import json
 from dataclasses import dataclass
 
 from supabase_auth.errors import AuthApiError
@@ -7,6 +8,7 @@ from .database import ProjectDatabase
 
 ACCESS_LEVELS = {'none', 'read', 'manage'}
 PERMISSION_FIELDS = 'game_id,can_edit,terms_access,memory_access,can_edit_prompts'
+DRAFT_TABLE = 'workspace_permission_drafts'
 EMPTY_PERMISSION = {'terms_access': 'none', 'memory_access': 'none', 'can_edit_prompts': False}
 ADMIN_PERMISSION = {'terms_access': 'manage', 'memory_access': 'manage', 'can_edit_prompts': True}
 
@@ -31,17 +33,27 @@ def permission_rows(rows):
     return result
 
 
+def _draft_grants(client, user_id=None):
+    query = client.table(DRAFT_TABLE).select('grants')
+    if user_id is not None:
+        query = query.eq('user_id', user_id)
+    rows = query.limit(1).execute().data
+    return rows[0]['grants'] if rows else None
+
+
 @dataclass(frozen=True)
 class WorkspaceAccess:
     is_admin: bool
     grants: dict
 
     @classmethod
-    def load(cls, client):
+    def load(cls, client, *, preview=False):
         # RLS limits both queries to the authenticated caller's rows.
         is_admin = bool(client.table('workspace_admins').select('user_id').limit(1).execute().data)
         if is_admin:
             return cls(True, {})
+        if preview:
+            return cls(False, _draft_grants(client) or {})
         rows = client.table('knowledge_project_members').select(PERMISSION_FIELDS).execute().data
         return cls(False, permission_rows(rows))
 
@@ -63,13 +75,14 @@ class WorkspaceAccess:
 
 
 class AccountAccessStore:
-    def __init__(self):
+    def __init__(self, *, preview=False):
         self.client = ProjectDatabase.for_server().client
+        self.rest = self.client.postgrest
+        self.preview = preview
 
     def accounts(self):
         result, page_size = [], 100
-        admin_ids = {str(row['user_id']) for row in
-                     self.client.table('workspace_admins').select('user_id').execute().data}
+        admin_ids = self.admin_ids()
         page = 1
         while True:
             users = self.client.auth.admin.list_users(page=page, per_page=page_size)
@@ -81,12 +94,46 @@ class AccountAccessStore:
             page += 1
 
     def grants(self, user_id):
-        rows = (self.client.table('knowledge_project_members').select(PERMISSION_FIELDS)
+        if self.preview:
+            return _draft_grants(self.rest, user_id) or {}
+        rows = (self.rest.table('knowledge_project_members').select(PERMISSION_FIELDS)
                 .eq('user_id', user_id).execute().data)
         return permission_rows(rows)
 
+    def _pages(self, select):
+        offset = 0
+        while True:
+            response = select().range(offset, offset + 999).execute()
+            yield from response.data
+            offset += len(response.data)
+            if not response.data or offset >= response.count:
+                return
+
+    def grants_by_user(self, projects):
+        if self.preview:
+            def select():
+                return self.rest.table(DRAFT_TABLE).select('user_id,grants', count='exact').order('user_id')
+
+            return {row['user_id']: row['grants'] for row in self._pages(select)}
+        scope = [permission_key(project) for project in projects]
+
+        def select():
+            return (self.rest.table('knowledge_project_members').select(f'user_id,{PERMISSION_FIELDS}', count='exact')
+                    .in_('game_id', scope).order('user_id').order('game_id'))
+
+        by_user = {}
+        for row in self._pages(select):
+            by_user.setdefault(row['user_id'], []).append(row)
+        return {user_id: permission_rows(rows) for user_id, rows in by_user.items()}
+
+    def admin_ids(self):
+        def select():
+            return self.rest.table('workspace_admins').select('user_id', count='exact').order('user_id')
+
+        return {str(row['user_id']) for row in self._pages(select)}
+
     def is_admin(self, user_id):
-        return bool(self.client.table('workspace_admins').select('user_id')
+        return bool(self.rest.table('workspace_admins').select('user_id')
                     .eq('user_id', user_id).limit(1).execute().data)
 
     def account_exists(self, user_id):
@@ -99,11 +146,42 @@ class AccountAccessStore:
         return bool(user and user.email and not getattr(user, 'is_anonymous', False))
 
     def replace(self, user_id, projects, grants):
-        self.client.rpc('workspace_replace_permissions', {
+        if self.preview:
+            self.rest.table(DRAFT_TABLE).upsert({'user_id': user_id, 'grants': grants}, on_conflict='user_id').execute()
+            return
+        self.rest.rpc('workspace_replace_permissions', {
             'p_user': user_id,
             'p_projects': [permission_key(project) for project in projects],
             'p_permissions': [{'game_id': game, **permission} for game, permission in grants.items()],
         }).execute()
+
+    def replace_if_current(self, user_id, projects, before, grants):
+        """Return the current grants and whether the requested change was saved."""
+        scope = [permission_key(project) for project in projects]
+        if self.preview:
+            draft = self.rest.table(DRAFT_TABLE)
+            desired = {key: value for key, value in (before or {}).items() if key not in scope}
+            desired.update(grants)
+            if before is None:
+                query = draft.upsert({'user_id': user_id, 'grants': desired}, on_conflict='user_id',
+                                     ignore_duplicates=True)
+            else:
+                query = (draft.update({'grants': desired}).eq('user_id', user_id)
+                         .eq('grants', json.dumps(before, separators=(',', ':'))))
+            if query.select('user_id').execute().data:
+                return True, desired
+            current = _draft_grants(self.rest, user_id)
+            return current == desired, current
+        result = self.rest.rpc('workspace_replace_permissions_if_current', {
+            'p_user': user_id,
+            'p_projects': scope,
+            'p_expected': before,
+            'p_permissions': [{'game_id': game, **permission} for game, permission in grants.items()],
+        }).execute().data
+        if result['saved']:
+            return True, grants
+        current = result['current']
+        return current == grants, current
 
     def create(self, email, password):
         response = self.client.auth.admin.create_user({

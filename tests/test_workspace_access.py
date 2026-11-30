@@ -1,8 +1,9 @@
+import json
 import tempfile
 import time
 import unittest
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 from fastapi.testclient import TestClient
 from httpx import Client, MockTransport, Response
@@ -10,7 +11,7 @@ from httpx import Client, MockTransport, Response
 from translation_app import create_app
 from translation_app.http_api import app as http_app
 from translation_app.services.database import ProjectDatabase
-from translation_app.services.workspace_access import WorkspaceAccess
+from translation_app.services.workspace_access import AccountAccessStore, WorkspaceAccess
 
 
 ADMIN = '11200000-0000-0000-0000-000000000001'
@@ -29,9 +30,15 @@ class FakeAuth:
 
     def data_client(self, token):
         client = MagicMock()
-        result = client.table.return_value.select.return_value
-        result.limit.return_value.execute.return_value.data = [{'user_id': ADMIN}] if token == 'admin@example.com' else []
-        result.execute.return_value.data = [{'game_id': 's06', 'can_edit': False, **S06}]
+        admins, members, drafts = (MagicMock() for _ in range(3))
+        admins.select.return_value.limit.return_value.execute.return_value.data = (
+            [{'user_id': ADMIN}] if token == 'admin@example.com' else [])
+        members.select.return_value.execute.return_value.data = [{'game_id': 's06', 'can_edit': False, **S06}]
+        drafts.select.return_value.limit.return_value.execute.return_value.data = [{'grants': {'s06': S06}}]
+        client.table.side_effect = {
+            'workspace_admins': admins, 'knowledge_project_members': members,
+            'workspace_permission_drafts': drafts,
+        }.__getitem__
         return client
 
     def refresh(self, _token):
@@ -46,6 +53,8 @@ class WorkspaceAccessTests(unittest.TestCase):
             {'id': MEMBER, 'email': 'member@example.com', 'is_admin': False},
         ]
         store.grants.return_value = {'s06': S06}
+        store.grants_by_user.return_value = {MEMBER: {'s06': S06}}
+        store.admin_ids.return_value = {ADMIN}
         store.is_admin.side_effect = lambda user_id: user_id == ADMIN
         root = self.enterContext(tempfile.TemporaryDirectory())
         self.app = create_app({'TESTING': True, 'SECRET_KEY': 'test', 'STORAGE_ROOT': root,
@@ -165,8 +174,117 @@ class WorkspaceAccessTests(unittest.TestCase):
         self.assertEqual(result.json['libraries']['memory'], [])
         self.assertEqual(result.json['memory'], 0)
 
+    def test_preview_admin_saves_existing_account_without_enabling_auth_creation_or_api(self):
+        self.app.config['WORKSPACE_ACCESS_PREVIEW'] = True
+        self.assertEqual(self.login(admin=True, mode='admin').status_code, 302)
+        page = self.client.get('/admin/access', query_string={'user': MEMBER})
+        self.assertEqual(page.status_code, 200)
+        self.assertNotIn('id="admin-create-open"', page.text)
+        result = self.client.post('/admin/access', data={'csrf_token': self.csrf(), 'user_id': MEMBER,
+                                  'use_s06': 'on', 'terms_s06': 'read'}, follow_redirects=True)
+        self.assertIn('已保存待上线权限。', result.text)
+        self.store.replace.assert_called_once()
+        self.assertEqual(self.store.replace.call_args.args[2], {'s06': S06})
+        self.assertEqual(self.client.post('/admin/access/create', data={'csrf_token': self.csrf()}).status_code, 403)
+        self.store.create.assert_not_called()
+        with patch('translation_app.web.api.engine') as engine:
+            self.assertIn('仅预览', self.client.get(PROMPTS_URL).json['error'])
+            self.assertEqual(self.client.post('/api/jobs', headers={'X-CSRF-Token': self.csrf()}).status_code, 403)
+            engine.assert_not_called()
+
+    def test_preview_ordinary_user_can_view_permitted_workspace_but_cannot_save_drafts(self):
+        self.app.config['WORKSPACE_ACCESS_PREVIEW'] = True
+        self.assertEqual(self.login(mode='admin').status_code, 403)
+        self.assertEqual(self.login().status_code, 302)
+        self.assertEqual(self.client.get('/projects/s06').status_code, 200)
+        self.assertEqual(self.client.get('/projects/sawa').status_code, 403)
+        self.assertEqual(self.client.get(KNOWLEDGE_URL + 'terms/entries?language=english').status_code, 403)
+        self.assertEqual(self.client.post('/admin/access', data={'csrf_token': self.csrf(),
+                                  'user_id': MEMBER, 'use_s06': 'on'}).status_code, 403)
+        self.store.replace.assert_not_called()
+
+    def test_preview_requires_managed_authenticated_access(self):
+        for auth, managed in ((True, False), (False, True)):
+            with self.subTest(auth=auth, managed=managed), self.assertRaisesRegex(RuntimeError, '启用登录和工作台权限'):
+                create_app({'WORKSPACE_ACCESS_PREVIEW': True, 'AUTH_ENABLED': auth,
+                            'WORKSPACE_ACCESS_ENABLED': managed})
+
+    def test_editor_snapshot_contains_all_accounts_without_per_account_fetches(self):
+        self.app.config['WORKSPACE_ACCESS_PREVIEW'] = True
+        self.login(admin=True)
+        self.store.accounts.return_value.append({'id': NEW, 'email': 'new@example.com', 'is_admin': False})
+        self.store.grants_by_user.return_value[MEMBER] = {}
+        with patch('translation_app.web.admin_access.render_template', return_value='preview') as render:
+            response = self.client.get('/admin/access', query_string={'user': MEMBER, 'q': 'member'})
+        self.assertEqual(response.status_code, 200)
+        data = render.call_args.kwargs['editor_data']
+        self.assertEqual(data['selected_id'], MEMBER)
+        self.assertEqual({account['id']: account['permissions'] for account in data['accounts']},
+                         {ADMIN: None, MEMBER: {}, NEW: None})
+        self.assertIn('s06', {project['key'] for project in data['projects']})
+        self.store.grants_by_user.assert_called_once()
+        self.store.grants.assert_not_called()
+
+    def test_batch_saves_only_changed_users_and_reports_partial_conflicts(self):
+        self.app.config['WORKSPACE_ACCESS_PREVIEW'] = True
+        self.login(admin=True)
+        self.store.replace_if_current.side_effect = lambda user, *_: (
+            (True, {}) if user == MEMBER else (False, {'s06': S06}))
+        response = self.client.post('/admin/access/batch', headers={'X-CSRF-Token': self.csrf()}, json={'changes': [
+            {'user_id': MEMBER, 'before': {'s06': S06}, 'grants': {}},
+            {'user_id': NEW, 'before': None, 'grants': {'s06': NO_KNOWLEDGE}},
+            {'user_id': ADMIN, 'before': None, 'grants': {}},
+        ]})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json['results'][:2], [
+            {'user_id': MEMBER, 'status': 'saved', 'current': {}},
+            {'user_id': NEW, 'status': 'conflict', 'current': {'s06': S06}},
+        ])
+        self.assertEqual(response.json['results'][2]['status'], 'error')
+        self.assertCountEqual([args.args[0] for args in self.store.replace_if_current.call_args_list], [MEMBER, NEW])
+        self.store.admin_ids.assert_called_once()
+        self.store.accounts.assert_not_called()
+
+    def test_batch_requires_csrf_and_validates_all_changes_before_saving(self):
+        data = {'changes': [
+            {'user_id': MEMBER, 'before': {}, 'grants': {}},
+            {'user_id': NEW, 'before': {}, 'grants': {'direct': S06}},
+        ]}
+        self.login()
+        response = self.client.post('/admin/access/batch', json=data, headers={'X-CSRF-Token': self.csrf()})
+        self.assertEqual(response.status_code, 403)
+        self.login(admin=True)
+        self.assertEqual(self.client.post('/admin/access/batch', json=data).status_code, 403)
+        response = self.client.post('/admin/access/batch', json=data, headers={'X-CSRF-Token': self.csrf()})
+        self.assertEqual(response.status_code, 400)
+        self.store.replace_if_current.assert_not_called()
+
+    def test_single_page_form_does_not_overwrite_newer_permissions(self):
+        self.login(admin=True)
+        self.store.replace_if_current.return_value = False, {'s06': S06}
+        response = self.client.post('/admin/access', data={
+            'csrf_token': self.csrf(), 'user_id': MEMBER, 'baseline': '{}',
+        })
+        self.assertEqual(response.status_code, 409)
+        self.assertIn('此账号的权限已更新', response.text)
+        self.store.replace.assert_not_called()
+
 
 class ServerClientTests(unittest.TestCase):
+    def test_preview_store_persists_explicit_empty_permissions_as_a_draft(self):
+        with patch('translation_app.services.database.ProjectDatabase.for_server') as server:
+            store = AccountAccessStore(preview=True)
+        rest = server.return_value.client.postgrest
+        drafts = rest.table.return_value
+        drafts.select.return_value.eq.return_value.limit.return_value.execute.return_value.data = [{'grants': {'s06': S06}}]
+        self.assertEqual(store.grants(MEMBER), {'s06': S06})
+        drafts.select.return_value.eq.assert_called_once_with('user_id', MEMBER)
+        store.replace(MEMBER, [], {})
+        self.assertEqual(rest.table.call_args_list, [call('workspace_permission_drafts')] * 2)
+        drafts.upsert.assert_called_once_with({'user_id': MEMBER, 'grants': {}}, on_conflict='user_id')
+        drafts.upsert.return_value.execute.assert_called_once_with()
+        rest.rpc.assert_not_called()
+
     def test_modern_supabase_secret_uses_apikey_for_rest_and_auth_admin(self):
         key = 'sb_secret_example'
         visited = []
@@ -186,6 +304,67 @@ class ServerClientTests(unittest.TestCase):
             client.table('workspace_admins').select('user_id').execute()
             client.auth.admin.list_users()
         self.assertEqual(visited, ['/rest/v1/workspace_admins', '/auth/v1/admin/users'])
+
+    def test_existing_draft_bulk_compare_and_set_preserves_out_of_scope_permissions(self):
+        with patch('translation_app.services.database.ProjectDatabase.for_server') as server:
+            store = AccountAccessStore(preview=True)
+        drafts = server.return_value.client.postgrest.table.return_value
+        update = drafts.update.return_value.eq.return_value.eq.return_value.select.return_value
+        update.execute.return_value.data = [{'user_id': MEMBER}]
+        projects = [{'id': 's06', 'direct': False, 'database_id': 'S06'}]
+        before = {'s06': S06, 'archived_project': NO_KNOWLEDGE}
+        saved, current = store.replace_if_current(MEMBER, projects, before, {})
+        self.assertTrue(saved)
+        self.assertEqual(current, {'archived_project': NO_KNOWLEDGE})
+        drafts.update.assert_called_once_with({'grants': current})
+        drafts.update.return_value.eq.assert_called_once_with('user_id', MEMBER)
+        key, wire_value = drafts.update.return_value.eq.return_value.eq.call_args.args
+        self.assertEqual(key, 'grants')
+        self.assertEqual(json.loads(wire_value), before)
+
+    def test_new_draft_insert_handles_first_save_race_and_retry(self):
+        with patch('translation_app.services.database.ProjectDatabase.for_server') as server:
+            store = AccountAccessStore(preview=True)
+        drafts = server.return_value.client.postgrest.table.return_value
+        drafts.upsert.return_value.select.return_value.execute.return_value.data = []
+        lookup = drafts.select.return_value.eq.return_value.limit.return_value.execute.return_value
+        lookup.data = [{'grants': {}}]
+        projects = [{'id': 's06', 'direct': False, 'database_id': 'S06'}]
+        self.assertEqual(store.replace_if_current(MEMBER, projects, None, {'s06': S06}), (False, {}))
+        self.assertEqual(store.replace_if_current(MEMBER, projects, None, {}), (True, {}))
+        drafts.upsert.assert_called_with({'user_id': MEMBER, 'grants': {}}, on_conflict='user_id',
+                                         ignore_duplicates=True)
+
+    def test_draft_snapshot_pages_even_when_server_caps_result_size(self):
+        offsets = []
+
+        def reply(request):
+            self.assertEqual(request.url.path, '/rest/v1/workspace_permission_drafts')
+            offset, = request.url.params.get_list('offset')
+            offsets.append(offset)
+            row = {'user_id': MEMBER, 'grants': {}} if offset == '0' else {'user_id': NEW, 'grants': {'s06': S06}}
+            return Response(206, json=[row], headers={'Content-Range': f'{offset}-{offset}/2'})
+
+        def mock_client(**options):
+            return Client(transport=MockTransport(reply), **options)
+
+        with patch.dict('os.environ', {'SUPABASE_URL': 'https://example.invalid',
+                                      'LOCATOOL_SUPABASE_ADMIN_KEY': 'sb_secret_example'}), patch(
+                                          'httpx.Client', side_effect=mock_client):
+            access = AccountAccessStore(preview=True)
+            self.assertEqual(access.grants_by_user([]), {MEMBER: {}, NEW: {'s06': S06}})
+        self.assertEqual(offsets, ['0', '1'])
+
+    def test_active_bulk_compare_and_set_uses_locked_rpc(self):
+        with patch('translation_app.services.database.ProjectDatabase.for_server') as server:
+            store = AccountAccessStore()
+        rest = server.return_value.client.postgrest
+        rest.rpc.return_value.execute.return_value.data = {'saved': False, 'current': {'s06': S06}}
+        projects = [{'id': 's06', 'direct': False, 'database_id': 'S06'}]
+        self.assertEqual(store.replace_if_current(MEMBER, projects, {}, {}), (False, {'s06': S06}))
+        rest.rpc.assert_called_once_with('workspace_replace_permissions_if_current', {
+            'p_user': MEMBER, 'p_projects': ['s06'], 'p_expected': {}, 'p_permissions': [],
+        })
 
 
 if __name__ == '__main__':

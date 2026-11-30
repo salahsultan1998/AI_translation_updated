@@ -9,7 +9,8 @@ def workspace_access():
         return None
     if 'workspace_access' not in g:
         auth = current_app.extensions['auth_provider']
-        g.workspace_access = WorkspaceAccess.load(auth.data_client(g.user['access_token']))
+        g.workspace_access = WorkspaceAccess.load(auth.data_client(g.user['access_token']),
+                                                  preview=current_app.config['WORKSPACE_ACCESS_PREVIEW'])
     return g.workspace_access
 
 
