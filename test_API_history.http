@@ -7,6 +7,6 @@ X-API-Key: {{apiKey}}
 Content-Type: application/json
 
 {
-  "game_id": "tarbi3a_baloot",
-  "target_language": "arabic"
+  "game_id": "s06",
+  "target_language": "english"
 }

@@ -461,3 +461,4 @@ if __name__ == "__main__":
     job_root = os.getenv("JOB_STORAGE_ROOT", str(private_root / "jobs"))
     logging.basicConfig(level=logging.INFO)
     run_worker(JobStore(job_root))
+ 
