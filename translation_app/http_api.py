@@ -21,7 +21,7 @@ from .services.projects import list_languages, list_projects, validate_selection
 from .services.prompt_editor import PromptUnavailable, prompt_settings, read_prompts
 from .services.settings import DEFAULT_BATCH_SIZE, translation_settings
 from .services.supabase_auth import SupabaseAuth
-from .services.translation_state import check_cancelled
+from .services.translation_state import TranslationValidationError, check_cancelled
 
 load_dotenv(Path(__file__).resolve().parents[1] / '.env')
 docs_enabled = os.getenv('LOCATOOL_API_DOCS', '').strip().lower() == 'true'
@@ -111,7 +111,7 @@ def _translate(request, api_key, authorization, cancelled):
     try:
         project, language = _selection(request.game_id, request.target_language)
         settings.update(translation_settings(request.model_dump(exclude={'texts'})))
-        rows = [(index, item.source_text.strip(), (item.context or '').strip())
+        rows = [(index, item.source_text.strip(' '), (item.context or '').strip())
                 for index, item in enumerate(request.texts) if item.source_text.strip()]
         if not rows:
             raise ValueError('没有可翻译的源文本')
@@ -203,6 +203,8 @@ async def translate(request: TranslateRequest, x_api_key: str | None = Header(de
         raise
     except PromptUnavailable as error:
         raise HTTPException(503, str(error)) from None
+    except TranslationValidationError as error:
+        raise HTTPException(502, str(error)) from None
     except KnowledgeError as error:
         raise HTTPException(error.status, str(error)) from None
     except Exception as error:

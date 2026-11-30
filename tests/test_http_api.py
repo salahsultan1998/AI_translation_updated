@@ -61,7 +61,7 @@ class TranslationApiTests(unittest.TestCase):
 
         def model(rows, prompt, language, references, settings):
             self.calls.append((prompt, language, references))
-            return [{'row_id': row_id, 'translated_text': 'Claim {1}'}
+            return [{'row_id': row_id, 'translated_text': f'Claim ⟦P{row_id}_0⟧'}
                     for row_id, _, _ in rows]
 
         self.enterContext(patch.object(translation, '_call_model', side_effect=model))

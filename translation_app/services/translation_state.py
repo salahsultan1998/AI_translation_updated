@@ -8,6 +8,10 @@ import sqlite3
 import time
 
 
+class TranslationValidationError(ValueError):
+    """A row could not be safely translated or repaired."""
+
+
 def check_cancelled(settings):
     check = settings.get('_cancel_check')
     if check:

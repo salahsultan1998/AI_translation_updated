@@ -215,7 +215,7 @@ def has_mapped_rows(path, mappings):
 
 
 def read_mapped_rows(path, mappings):
-    """Return {sheet: [(row index, source, context)]}, omitting blank sources."""
+    """Read nonblank rows and keep leading or trailing line breaks and tabs in the source."""
     path = Path(path)
     if not isinstance(mappings, dict) or not mappings:
         raise ValueError("请选择至少一个工作表")
@@ -226,9 +226,13 @@ def read_mapped_rows(path, mappings):
         with _csv_rows(path) as (_, headers, rows):
             source_idx, context_idx, _ = _validate_mapping(headers, mappings[CSV_SHEET])
             def read_value(row, index):
-                return _display(row[index]).strip() if index is not None and index < len(row) else ""
-            result[CSV_SHEET] = [(i, read_value(row, source_idx), read_value(row, context_idx))
-                                 for i, row in rows if read_value(row, source_idx)]
+                return _display(row[index]) if index is not None and index < len(row) else ""
+            values = []
+            for i, row in rows:
+                source = read_value(row, source_idx).strip(' ')
+                if source.strip():
+                    values.append((i, source, read_value(row, context_idx).strip()))
+            result[CSV_SHEET] = values
         return result
     if path.suffix.lower() != ".xlsx":
         raise ValueError("仅支持 CSV 和 XLSX 文件")
@@ -248,9 +252,9 @@ def read_mapped_rows(path, mappings):
                 _check_count(total)
                 if len(row) > MAX_COLUMNS:
                     raise ValueError(f"文件列数不可超过 {MAX_COLUMNS} 列")
-                source = _display(row[source_idx] if source_idx < len(row) else None).strip()
+                source = _display(row[source_idx] if source_idx < len(row) else None).strip(' ')
                 context = _display(row[context_idx] if context_idx is not None and context_idx < len(row) else None).strip()
-                if source:
+                if source.strip():
                     values.append((i, source, context))
             result[name] = values
         return result

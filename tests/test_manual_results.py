@@ -23,7 +23,11 @@ class ManualResultTests(unittest.TestCase):
     @staticmethod
     def translator(*args):
         return translate_file(*args, provider=lambda batch, *_: [
-            {'row_id': row[0], 'translated_text': f'翻译 {row[0]}\t第二列\n下一行'} for row in batch
+            {'row_id': row_id, 'translated_text': (
+                f'翻译 {row_id}⟦P{row_id}_0⟧第二列⟦P{row_id}_1⟧下一行'
+                if '带制表符' in source else f'翻译 {row_id}'
+            )}
+            for row_id, source, _ in batch
         ])
 
     def test_all_rows_multiline_and_owner_scope(self):
@@ -43,7 +47,7 @@ class ManualResultTests(unittest.TestCase):
         for i, row in enumerate(result.json['rows']):
             self.assertEqual(row['source_text'], rows[i]['source_text'])
             self.assertEqual(row['context'], rows[i]['context'])
-            self.assertEqual(row['translated_text'], f'翻译 {i}\t第二列\n下一行')
+            self.assertEqual(row['translated_text'], '翻译 0\n第二列\t下一行' if i == 0 else f'翻译 {i}')
         stranger = self.app.test_client()
         stranger.get('/projects')
         self.assertEqual(stranger.get(f'/api/jobs/{job_id}/manual-result').status_code, 404)
@@ -87,9 +91,9 @@ class ManualResultTests(unittest.TestCase):
         self.assertEqual(result.status_code, 200)
         translated = result.json['rows']
         self.assertEqual(len(translated), 3)
-        self.assertEqual(translated[0]['translated_text'], '翻译 0\t第二列\n下一行')
+        self.assertEqual(translated[0]['translated_text'], '翻译 0')
         self.assertEqual(translated[1], rows[1])
-        self.assertEqual(translated[2]['translated_text'], '翻译 2\t第二列\n下一行')
+        self.assertEqual(translated[2]['translated_text'], '翻译 2')
 
     def test_manual_existing_translation_must_be_text(self):
         created = self.client.post('/api/jobs', headers=self.headers, json={

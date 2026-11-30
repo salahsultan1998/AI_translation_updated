@@ -114,7 +114,7 @@ class TranslationPerformanceTests(unittest.TestCase):
         with patch.dict('os.environ', {'TRANSLATION_CONCURRENCY': '2'}):
             with self.assertRaisesRegex(RuntimeError, 'failure'):
                 self.translate({'batch_size': 1}, failing)
-            self.assertCountEqual(calls, ['bad', 'good {0}'])
+            self.assertCountEqual(calls, ['bad', 'good ⟦P1_0⟧'])
             self.assertFalse(self.output.exists())
             resumed = []
 
@@ -151,7 +151,7 @@ class TranslationPerformanceTests(unittest.TestCase):
 
         result = self.translate({'use_exact_memory': True}, provider, resources)
         self.assertEqual(result['memory_rows'], 1)
-        self.assertCountEqual(seen, ['world', 'broken {0}'])
+        self.assertCountEqual(seen, ['world', 'broken ⟦P2_0⟧'])
         seen.clear()
         result = self.translate({'use_exact_memory': True, 'custom_instructions': 'formal'}, provider, resources)
         self.assertEqual(result['memory_rows'], 0)
@@ -203,7 +203,7 @@ class TranslationPerformanceTests(unittest.TestCase):
 
         def provider(rows, *_):
             seen.extend(rows)
-            return [{'row_id': i, 'translated_text': f'{context} {{0}}'} for i, _, context in rows]
+            return [{'row_id': i, 'translated_text': f'{context} ⟦P{i}_0⟧'} for i, _, context in rows]
 
         result = translate_file(source, output, 'direct', 'english', mappings, {}, provider=provider)
         self.assertEqual((result['rows'], result['unique_rows'], len(seen)), (3, 2, 2))

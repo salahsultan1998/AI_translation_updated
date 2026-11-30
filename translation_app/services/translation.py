@@ -13,13 +13,21 @@ import threading
 import requests
 
 from . import provider_runtime
+from .protected_text import Protection, ProtectionError, validate_protected
 from .resources import load_resources as _resources
 from .settings import DEFAULT_BATCH_SIZE
-from .translation_state import Checkpoint, check_cancelled, fingerprint, output_lock
+from .translation_state import Checkpoint, TranslationValidationError, check_cancelled, fingerprint, output_lock
 from .projects import load_prompt_pair, validate_selection
 from .spreadsheets import read_mapped_rows, write_translations
 
-_TAGS = re.compile(r"(\{[^{}]+\}|%[sdif]|<[^>]+>)")
+_PROTECTED_INSTRUCTIONS = (
+    "Copy each ⟦P…⟧ marker exactly once for its row. Markers stand for game controls. "
+    "Keep their required order and nesting. Do not invent game tags or placeholders."
+)
+_REPAIR_INSTRUCTIONS = (
+    "Repair only the reported game syntax issue in draft_text. Preserve all visible wording and terminology. "
+    "If the draft is empty, translate the source for that row. Return the usual translations JSON."
+)
 
 
 class _ContextIndex:
@@ -172,7 +180,8 @@ def _call_model(rows, system_prompt, target_language, context, settings):
     fallback = os.getenv("OPENROUTER_FALLBACK_MODEL", model)
     response = None
     transient_statuses = {429, 500, 502, 503, 504}
-    for attempt in range(3):
+    attempts = 1 if settings.get('_repairs') else 3
+    for attempt in range(attempts):
         check_cancelled(settings)
         waiting = time.perf_counter()
         sent = None
@@ -202,10 +211,10 @@ def _call_model(rows, system_prompt, target_language, context, settings):
                 break
             if status not in transient_statuses:
                 raise RuntimeError(f"翻译服务拒绝请求（HTTP {status}），请检查模型和服务配置")
-            if attempt == 2:
+            if attempt == attempts - 1:
                 raise RuntimeError(f"翻译服务暂不可用（HTTP {status}），请稍后重试")
         except requests.ConnectTimeout:
-            if attempt == 2:
+            if attempt == attempts - 1:
                 raise RuntimeError("无法连接翻译服务，请稍后重试") from None
         except requests.ReadTimeout:
             # An uncertain, potentially charged request is never replayed automatically.
@@ -252,6 +261,13 @@ def _request_data(rows, system_prompt, target_language, context, settings):
             f"### INSTRUCTIONS:\n{instruction}\n\n")
     if temporary:
         user += f'### TEMPORARY INSTRUCTIONS:\n{temporary}\n\n'
+    if settings.get('_protected'):
+        user += _PROTECTED_INSTRUCTIONS + '\n\n'
+    repairs = settings.get('_repairs')
+    if repairs:
+        user += _REPAIR_INSTRUCTIONS + '\n\n'
+        for item in payload_rows:
+            item.update(repairs[item['row_id']])
     user += '### SOURCE TEXT:\n' + json.dumps(payload_rows, ensure_ascii=False)
     system = system_prompt
     return {"model": model, "messages": [{"role": "system", "content": system},
@@ -261,23 +277,46 @@ def _request_data(rows, system_prompt, target_language, context, settings):
             "max_tokens": settings.get('_output_budget', 4000)}
 
 
-def _check_response(rows, response):
-    expected = {row[0]: row[1] for row in rows}
+def _response_by_row(row_ids, response):
     if not isinstance(response, list):
         raise ValueError("翻译结果格式无效")
-    output = {}
+    by_row = {}
+    duplicates = set()
     for item in response:
         if not isinstance(item, dict) or type(item.get("row_id")) is not int:
             raise ValueError("翻译结果行号无效")
         row_id, text = item["row_id"], item.get("translated_text")
-        if row_id not in expected or row_id in output or not isinstance(text, str) or not text.strip():
-            raise ValueError("翻译结果缺失、重复或为空")
-        if sorted(_TAGS.findall(expected[row_id])) != sorted(_TAGS.findall(text)):
-            raise ValueError(f"第 {row_id + 1} 行的变量或标签不匹配")
-        output[row_id] = text
-    if output.keys() != expected.keys():
-        raise ValueError("翻译结果缺少行")
+        if row_id not in row_ids:
+            raise ValueError("翻译结果行号无效")
+        if row_id in by_row:
+            duplicates.add(row_id)
+        by_row[row_id] = text if isinstance(text, str) else ''
+    return by_row, duplicates
+
+
+def _check_saved_rows(rows, response):
+    expected = {row[0]: row[1] for row in rows}
+    output, duplicates = _response_by_row(expected.keys(), response)
+    if duplicates or output.keys() != expected.keys() or any(not text.strip() for text in output.values()):
+        raise ValueError("翻译结果缺失、重复或为空")
+    for row_id, text in output.items():
+        validate_protected(expected[row_id], text)
     return output
+
+
+def _restore_rows(protections, response):
+    by_row, duplicates = _response_by_row(protections.keys(), response)
+    output, failures = {}, {}
+    for row_id, protection in protections.items():
+        draft = by_row.get(row_id, '')
+        if row_id in duplicates or not draft.strip():
+            failures[row_id] = {'draft_text': '', 'issue': '翻译结果缺失、重复或为空'}
+            continue
+        try:
+            output[row_id] = protection.restore(draft)
+        except ProtectionError as error:
+            failures[row_id] = {'draft_text': draft, 'issue': str(error)}
+    return output, failures
 
 
 def _estimate_tokens(text):
@@ -317,18 +356,64 @@ def _iter_batches(rows, batch_size, smart):
         yield batch
 
 
-def _budget_batches(batch, index, prompt, language, settings, input_budget):
-    context = index.build(batch)
-    data = _request_data(batch, prompt, language, context, settings)
+def _fits_budget(rows, prompt, language, context, settings, input_budget):
+    data = _request_data(rows, prompt, language, context, settings)
     input_tokens = sum(_estimate_tokens(item['content']) + 8 for item in data['messages'])
-    if input_tokens <= input_budget and _output_estimate(batch) <= settings['_output_budget']:
-        yield batch, context
+    return input_tokens <= input_budget and _output_estimate(rows) <= settings['_output_budget']
+
+
+def _budget_batches(batch, build_context, prompt, language, settings, input_budget):
+    protections = {}
+    for row_id, source, _ in batch:
+        try:
+            protections[row_id] = Protection(source, row_id)
+        except ProtectionError as error:
+            raise TranslationValidationError(f'第 {row_id + 1} 行原文校验失败：{error}') from None
+    rows = [(row_id, protections[row_id].masked, ctx) for row_id, _, ctx in batch]
+    context = build_context(batch)
+    if _fits_budget(rows, prompt, language, context, settings, input_budget):
+        yield rows, context, protections
     elif len(batch) > 1:
         middle = len(batch) // 2
-        yield from _budget_batches(batch[:middle], index, prompt, language, settings, input_budget)
-        yield from _budget_batches(batch[middle:], index, prompt, language, settings, input_budget)
+        yield from _budget_batches(batch[:middle], build_context, prompt, language, settings, input_budget)
+        yield from _budget_batches(batch[middle:], build_context, prompt, language, settings, input_budget)
     else:
         raise ValueError('翻译输入超过 Token 预算，请缩短原文、上下文或补充要求')
+
+
+def _repair_rows(rows, failures, protections, send, prompt, language, build_context, settings, input_budget):
+    repair_settings = dict(settings, model=settings['_repair_model'], _repairs=failures)
+    pending = [[row for row in rows if row[0] in failures]]
+    output, unresolved = {}, {}
+    while pending:
+        group = pending.pop()
+        row_id = group[0][0]
+        context = build_context([(key, protections[key].source, ctx) for key, _, ctx in group])
+        if not _fits_budget(group, prompt, language, context, repair_settings, input_budget):
+            if len(group) == 1:
+                unresolved[row_id] = '修复请求超过 Token 预算'
+            else:
+                middle = len(group) // 2
+                pending.extend((group[middle:], group[:middle]))
+            continue
+        group_protections = {item[0]: protections[item[0]] for item in group}
+        try:
+            check_cancelled(settings)
+            raw = send(group, prompt, language, context, repair_settings)
+            repaired, invalid = _restore_rows(group_protections, raw)
+        except (RuntimeError, ValueError):
+            for failed_id in group_protections:
+                unresolved[failed_id] = f'{failures[failed_id]["issue"]}，修复请求失败'
+            continue
+        unresolved.update((failed_id, item['issue']) for failed_id, item in invalid.items())
+        for fixed_id, text in repaired.items():
+            draft = failures[fixed_id]['draft_text']
+            visible_text = protections[fixed_id].visible_text
+            if draft and visible_text(draft).split() != visible_text(text).split():
+                unresolved[fixed_id] = '修复改动了原有译文用词'
+            else:
+                output[fixed_id] = text
+    return output, unresolved
 
 
 def translate_file(input_path, output_path, project_id, language, mappings, settings, progress_callback=None,
@@ -414,6 +499,8 @@ def _translate_mapped(read, project_id, language, settings, progress, provider, 
     concurrency = provider_runtime.int_setting('TRANSLATION_CONCURRENCY', 50, 1, 128)
     input_budget = provider_runtime.int_setting('TRANSLATION_INPUT_TOKEN_BUDGET', 6000, 256, 64000)
     settings['_output_budget'] = provider_runtime.int_setting('TRANSLATION_OUTPUT_TOKEN_BUDGET', 4000, 256, 32000)
+    settings['_protected'] = True
+    settings['_repair_model'] = os.getenv('OPENROUTER_REPAIR_MODEL', '').strip() or 'openai/gpt-6-luna-pro'
     stage('reading')
     mark = time.perf_counter()
     mapped = read()
@@ -449,12 +536,13 @@ def _translate_mapped(read, project_id, language, settings, progress, provider, 
     checkpoint = None
     if output_path is not None:
         version = fingerprint({
-            'version': 1, 'rows': unique, 'positions': list(positions.items()),
+            'version': 2, 'rows': unique, 'positions': list(positions.items()),
             'project': project_id, 'database': project.get('database_id'),
             'language': language, 'target': lang['database_name'], 'mappings': mappings,
             'prompt': prompt, 'model': settings.get('model') or os.getenv('OPENROUTER_MODEL', 'qwen/qwen3.6-flash'),
             'endpoint': os.getenv('OPENROUTER_BASE_URL', 'https://openrouter.ai/api/v1'),
             'fallback': os.getenv('OPENROUTER_FALLBACK_MODEL', ''),
+            'repair_model': settings['_repair_model'],
             'reasoning': {'enabled': False},
             'instructions': settings['instructions'],
             'custom_instructions': settings.get('custom_instructions', ''),
@@ -465,11 +553,17 @@ def _translate_mapped(read, project_id, language, settings, progress, provider, 
     try:
         translated = checkpoint.read() if checkpoint else {}
         # Checkpoints are private, but still validate them before trusting data.
-        valid = _check_response([row for row in unique if row[0] in translated], [
+        valid = _check_saved_rows([row for row in unique if row[0] in translated], [
             {'row_id': row_id, 'translated_text': text} for row_id, text in translated.items()])
         translated = valid
         restored = len(translated)
         index = _ContextIndex(terms, memory)
+        index_lock = threading.Lock()
+
+        def build_context(rows):
+            with index_lock:
+                return index.build(rows)
+
         exact = {}
         if settings.get('use_exact_memory') and not settings.get('custom_instructions', '').strip():
             for row in unique:
@@ -477,7 +571,7 @@ def _translate_mapped(read, project_id, language, settings, progress, provider, 
                 target = index.exact_target(source) if row_id not in translated and not context else None
                 if target:
                     try:
-                        exact.update(_check_response([row], [{'row_id': row_id, 'translated_text': target}]))
+                        exact.update(_check_saved_rows([row], [{'row_id': row_id, 'translated_text': target}]))
                     except ValueError:
                         pass  # Unsafe memory is a reference only, never a fast-path result.
         if exact:
@@ -490,7 +584,7 @@ def _translate_mapped(read, project_id, language, settings, progress, provider, 
             for batch in _iter_batches(pending_rows, batch_size, bool(settings.get('use_smart_budget', True))):
                 check_cancelled(settings)
                 prepared_at = time.perf_counter()
-                for plan in _budget_batches(batch, index, prompt, lang['database_name'], settings, input_budget):
+                for plan in _budget_batches(batch, build_context, prompt, lang['database_name'], settings, input_budget):
                     _timing(settings, 'context_and_budget', rows=len(plan[0]),
                             seconds=f'{time.perf_counter() - prepared_at:.4f}')
                     yield plan
@@ -508,13 +602,22 @@ def _translate_mapped(read, project_id, language, settings, progress, provider, 
 
         def run(plan):
             check_cancelled(settings)
-            batch, context = plan
-            raw = (provider or _call_model)(batch, prompt, lang['database_name'], context, settings)
+            batch, context, protections = plan
+            send = provider or _call_model
+            raw = send(batch, prompt, lang['database_name'], context, settings)
             checked_at = time.perf_counter()
-            result = _check_response(batch, raw)
+            result, failures = _restore_rows(protections, raw)
             _timing(settings, 'validate_response', rows=len(batch),
                     seconds=f'{time.perf_counter() - checked_at:.4f}')
-            return result
+            if failures:
+                repaired, unresolved = _repair_rows(batch, failures, protections, send, prompt,
+                                                    lang['database_name'], build_context, settings, input_budget)
+                result.update(repaired)
+                if unresolved:
+                    row_id = min(unresolved)
+                    message = f'第 {row_id + 1} 行译文校验失败：{unresolved[row_id]}'
+                    return result, TranslationValidationError(message)
+            return result, None
 
         # Only keep concurrency requests in flight, so failure never leaves an
         # unbounded queue of potentially billable calls. Drain already sent calls
@@ -552,14 +655,16 @@ def _translate_mapped(read, project_id, language, settings, progress, provider, 
                 for future in done:
                     active.pop(future)
                     try:
-                        output = future.result()
-                        if checkpoint:
+                        output, batch_error = future.result()
+                        if checkpoint and output:
                             saved_at = time.perf_counter()
                             checkpoint.save(output)
                             _timing(settings, 'checkpoint_save', rows=len(output),
                                     seconds=f'{time.perf_counter() - saved_at:.4f}')
                         translated.update(output)
                         completed += len(output)
+                        if batch_error:
+                            raise batch_error
                         if error is None and progress:
                             progress(completed, len(unique))
                     except Exception as failure:

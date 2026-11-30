@@ -151,22 +151,24 @@ class RetryApiTests(unittest.TestCase):
         self.assertEqual(created.status_code, 202)
         job_id = created.get_json()['id']
         sent_before, sent_after = [], []
+        first = '第一行 ⟦P0_0⟧'
+        second = '第二行 ⟦P1_0⟧'
 
         def initial_provider(rows, *_):
             self.assertEqual(len(rows), 1)
             row_id, source, _ = rows[0]
             sent_before.append(source)
-            if source == '第二行 {1}':
+            if source == second:
                 if isinstance(failure, Exception):
                     raise failure
                 return failure
-            return [{'row_id': row_id, 'translated_text': 'First {0}'}]
+            return [{'row_id': row_id, 'translated_text': 'First ⟦P0_0⟧'}]
 
         def resumed_provider(rows, *_):
             self.assertEqual(len(rows), 1)
             row_id, source, _ = rows[0]
             sent_after.append(source)
-            return [{'row_id': row_id, 'translated_text': {'第二行 {1}': 'Second {1}', '第三行': 'Third'}[source]}]
+            return [{'row_id': row_id, 'translated_text': {second: 'Second ⟦P1_0⟧', '第三行': 'Third'}[source]}]
 
         with patch.dict('os.environ', {'TRANSLATION_CONCURRENCY': '1'}):
             process_one(self.store, lambda *args: translate_file(*args, provider=initial_provider))
@@ -175,13 +177,14 @@ class RetryApiTests(unittest.TestCase):
             self.assertTrue(failed['can_retry'])
             self.assertIsNone(failed['download_url'])
             self.assertEqual(self.client.get(f'/api/jobs/{job_id}/manual-result').status_code, 404)
-            self.assertEqual(sent_before, ['第一行 {0}', '第二行 {1}'])
+            expected = [first, second] if isinstance(failure, Exception) else [first, second, second]
+            self.assertEqual(sent_before, expected)
             response = self.client.post(f'/api/jobs/{job_id}/retry', headers=self.headers)
             self.assertEqual(response.status_code, 202, response.get_json())
             self.assertEqual(response.get_json()['id'], job_id)
             process_one(self.store, lambda *args: translate_file(*args, provider=resumed_provider))
 
-        self.assertEqual(sent_after, ['第二行 {1}', '第三行'])
+        self.assertEqual(sent_after, [second, '第三行'])
         result = self.client.get(f'/api/jobs/{job_id}').get_json()
         self.assertEqual(result['status'], 'completed')
         self.assertEqual(result['summary']['restored_rows'], 1)

@@ -116,7 +116,7 @@ class WebWorkflowTests(unittest.TestCase):
 
         def translator(*args):
             return translate_file(*args, provider=lambda rows, *_: [
-                {'row_id': row[0], 'translated_text': 'Hello {0}'} for row in rows])
+                {'row_id': row[0], 'translated_text': 'Hello ⟦P0_0⟧'} for row in rows])
 
         self.assertTrue(process_one(self.app.extensions['jobs'], translator))
         status = self.client.get('/api/jobs/' + job_id).get_json()
