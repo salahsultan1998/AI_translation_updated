@@ -6,3 +6,4 @@ __pycache__/
 instance/
 backup_original_*/
 /config/projects/**/.*.lock
+test_API_translation.http

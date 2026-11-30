@@ -1,11 +1,38 @@
+
+#AI 翻译的接口
 POST http://47.79.38.65:8001/v1/translate
 Content-Type: application/json
 X-API-Key: LOCATOOL_API_KEY
 
 {
-  "game_id": "tarbi3a_baloot",
-  "target_language": "Arabic",
+  "game_id": "s06",
+  "target_language": "english",
+  "model":"openai/gpt-6-luna-pro",
   "texts": [
-    {"id": "0", "source_text": "绿洲狙击游戏"}
+    {"id": "0", "source_text": "英雄等级到了{1},才能解锁",
+    "context":"这里写简单的备注"} #
   ]
+}
+
+
+
+### 获取s06术语库的API
+POST http://47.79.38.65:8001/v1/history
+X-API-Key: LOCATOOL_API_KEY
+Content-Type: application/json
+
+{
+  "game_id": "s06",
+  "target_language": "english"
+}
+
+
+### 获取 Tarbia Baloot 阿拉伯语术语库
+POST http://47.79.38.65:8001/v1/glossary
+X-API-Key: LOCATOOL_API_KEY
+Content-Type: application/json
+
+{
+  "game_id": "s06",
+  "target_language": "english"
 }
