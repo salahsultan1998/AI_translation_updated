@@ -65,24 +65,26 @@ class ProjectConfigurationTests(unittest.TestCase):
             config = Path(temp) / 'config'
             shutil.copytree(projects.CONFIG_ROOT, config)
             project_dir = config / 'projects/s06'
-            french = project_dir / 'languages/french'
-            french.mkdir()
-            (french / 'language.json').write_text(json.dumps({
-                'id': 'french', 'name': '法语', 'database_name': 'French', 'system_prompt': 'system.md', 'instructions': 'instructions.md'
+            language_id = 'test-language'
+            language_dir = project_dir / 'languages' / language_id
+            language_dir.mkdir()
+            (language_dir / 'language.json').write_text(json.dumps({
+                'id': language_id, 'name': '测试语言', 'database_name': 'Test Language',
+                'system_prompt': 'system.md', 'instructions': 'instructions.md'
             }, ensure_ascii=False), encoding='utf-8')
-            (french / 'system.md').write_text('Translate into French', encoding='utf-8')
-            (french / 'instructions.md').write_text('S06 法语规则', encoding='utf-8')
+            (language_dir / 'system.md').write_text('Translate into Test Language', encoding='utf-8')
+            (language_dir / 'instructions.md').write_text('S06 测试语言规则', encoding='utf-8')
             config_path = project_dir / 'project.json'
             project = json.loads(config_path.read_text(encoding='utf-8'))
-            project['languages'].append('french')
+            project['languages'].append(language_id)
             config_path.write_text(json.dumps(project), encoding='utf-8')
             with patch.object(projects, 'CONFIG_ROOT', config):
-                self.assertIn('S06 法语规则', prompt_text('s06', 'french'))
-                self.assertEqual(validate_selection('s06', 'french')[1]['database_name'], 'French')
+                self.assertIn('S06 测试语言规则', prompt_text('s06', language_id))
+                self.assertEqual(validate_selection('s06', language_id)[1]['database_name'], 'Test Language')
                 with self.assertRaises(ValueError):
-                    validate_selection('direct', 'french')
+                    validate_selection('direct', language_id)
                 with self.assertRaises(ValueError):
-                    validate_selection('sawa', 'french')
+                    validate_selection('sawa', language_id)
 
     def test_language_instruction_paths_cannot_escape_the_language_folder(self):
         with tempfile.TemporaryDirectory() as temp:

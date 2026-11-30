@@ -1,0 +1,7 @@
+{
+  "id": "french",
+  "name": "法语",
+  "database_name": "French",
+  "instructions": "instructions.md",
+  "system_prompt": "system.md"
+}

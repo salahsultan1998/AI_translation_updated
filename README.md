@@ -6,7 +6,7 @@ Flask 多项目翻译工作台。用户选择项目或「直接翻译」，在�
 
 | 工作区 | 支持的语言 | 原 Supabase 项目标识 |
 | --- | --- | --- |
-| 直接翻译 | 阿拉伯语、英语、土耳其语 | 不关联项目知识库 |
+| 直接翻译 | 阿拉伯语、英语、土耳其语、德语、法语 | 不关联项目知识库 |
 | Tarbia Baloot | 阿拉伯语 | `Tarbi3a_Baloot` |
 | Baloot Challenges | 阿拉伯语 | `Baloot_Challenges` |
 | sawa | 阿拉伯语、土耳其语 | `sawa` |

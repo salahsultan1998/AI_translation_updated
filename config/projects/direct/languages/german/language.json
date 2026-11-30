@@ -1,0 +1,7 @@
+{
+  "id": "german",
+  "name": "德语",
+  "database_name": "German",
+  "instructions": "instructions.md",
+  "system_prompt": "system.md"
+}

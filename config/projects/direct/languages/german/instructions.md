@@ -1,0 +1,3 @@
+- Use clear, contemporary German that fits the game's context. Default to informal `du` in player-facing text, and follow a formal register when the context calls for it. Keep the register consistent within a batch.
+- Keep buttons and menu labels short and clear. Prefer natural UI verbs such as `Abholen` and `Fortfahren` where they match the action. Preserve all conditions and consequences in rules, purchases, and error messages.
+- Use natural German word order, capitalization, and compounds. Choose wording that remains grammatical across possible values of a variable. Keep fixed IDs, numbers, and units accurate.

@@ -1,0 +1,3 @@
+- Use concise, idiomatic game UI French. Prefer short action labels such as « Choisir » when the context is a button. Address the player as « vous » by default and follow an explicit register when supplied.
+- Keep terminology consistent across related rows. Use the provided context to distinguish names, mechanics, and UI actions. Preserve quantities, conditions, and consequences.
+- Use standard French capitalization and punctuation in visible text. Check gender, number, and agreement. When a variable's value is unknown, choose wording that works for plausible values without adding variables.
