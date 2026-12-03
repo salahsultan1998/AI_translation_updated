@@ -132,27 +132,19 @@ class TranslationRepairTests(unittest.TestCase):
         self.assertEqual(result, {4: expected, 8: 'Back to lobby.'})
         self.assertEqual(post.call_count, 2)
 
-    def test_distinct_positional_arguments_keep_their_order(self):
+    def test_distinct_positional_arguments_can_follow_target_grammar(self):
         source = '为 %s 赠送 %d 枚金币'
-        invalid = 'Send %d coins to %s'
-        expected = '%s gets %d coins'
+        expected = 'Send %d coins to %s'
 
         def draft(data):
             [row] = self.source_rows(data)
             self.assertEqual(row['source_text'], source)
-            return self.reply((row['row_id'], invalid))
-
-        def repair(data):
-            [row] = self.source_rows(data)
-            self.assertEqual(row['source_text'], source)
-            self.assertEqual(row['draft_text'], invalid)
-            self.assertIn('顺序', row['issue'])
             return self.reply((row['row_id'], expected))
 
-        post = self.mock_model(draft, repair)
+        post = self.mock_model(draft)
         result = translation.translate_rows([(0, source, '')], 'direct', 'english', {})
         self.assertEqual(result, {0: expected})
-        self.assertEqual(post.call_count, 2)
+        self.assertEqual(post.call_count, 1)
 
     def test_identical_positional_arguments_are_both_sent_as_literal_text(self):
         source = '从 %s 向 %s'
@@ -215,11 +207,16 @@ class TranslationRepairTests(unittest.TestCase):
                 )
         self.assertEqual(post.call_count, 1)
 
-    def test_malformed_game_syntax_in_source_is_rejected_before_translation(self):
-        post = self.mock_model()
-        with self.assertRaisesRegex(ValueError, '第 1 行原文校验失败'):
-            translation.translate_rows([(0, '<b>领取奖励', '')], 'direct', 'english', {})
-        post.assert_not_called()
+    def test_unclosed_source_tag_is_translated_when_preserved(self):
+        def draft(data):
+            [row] = self.source_rows(data)
+            self.assertEqual(row['source_text'], '<b>领取奖励')
+            return self.reply((row['row_id'], '<b>Claim reward'))
+
+        post = self.mock_model(draft)
+        self.assertEqual(translation.translate_rows([(0, '<b>领取奖励', '')], 'direct', 'english', {}),
+                         {0: '<b>Claim reward'})
+        self.assertEqual(post.call_count, 1)
 
     def test_failed_repair_preserves_partial_export_and_reuses_valid_rows(self):
         source = self.root / 'input.csv'
@@ -262,7 +259,7 @@ class TranslationRepairTests(unittest.TestCase):
             self.assertEqual([row['target'] for row in csv.DictReader(handle)],
                              ['Back to lobby', 'Claim {count} coins', 'Start game'])
 
-    def test_xlsx_job_skips_malformed_source_and_exports_actual_sheet_locations(self):
+    def test_xlsx_job_translates_unbalanced_source_tags(self):
         source = io.BytesIO()
         book = Workbook()
         book.active.title = 'ui_text'
@@ -275,11 +272,11 @@ class TranslationRepairTests(unittest.TestCase):
         source.seek(0)
 
         def draft(data):
-            [row] = self.source_rows(data)
-            self.assertEqual(row['source_text'], '返回大厅')
-            return self.reply((row['row_id'], 'Back to lobby'))
+            rows = self.source_rows(data)
+            return self.reply(*((row['row_id'], 'Back to lobby' if row['source_text'] == '返回大厅'
+                                 else 'Reduce <color=#709724>{1}</color></color>') for row in rows))
 
-        post = self.mock_model(draft)
+        post = self.mock_model(draft, draft)
         app = create_app({'TESTING': True, 'SECRET_KEY': 'test', 'STORAGE_ROOT': self.root})
         browser = app.test_client()
         browser.get('/direct')
@@ -295,23 +292,18 @@ class TranslationRepairTests(unittest.TestCase):
         self.assertTrue(process_one(app.extensions['jobs']))
         status = browser.get(f"/api/jobs/{submitted.json['id']}").json
         self.assertEqual(status['status'], 'completed')
-        self.assertEqual(status['message'], '已翻译 1 行，2 行未翻译')
+        self.assertEqual(status['message'], '翻译完成')
         with browser.get(status['download_url']) as response:
             self.assertEqual(response.status_code, 200)
             result = load_workbook(io.BytesIO(response.data), read_only=True)
             try:
                 self.assertEqual(result['ui_text']['B3'].value, 'Back to lobby')
-                self.assertIsNone(result['ui_text']['B2'].value)
-                self.assertIsNone(result['robot_name']['B2'].value)
+                self.assertEqual(result['ui_text']['B2'].value,
+                                 'Reduce <color=#709724>{1}</color></color>')
+                self.assertEqual(result['robot_name']['B2'].value,
+                                 'Reduce <color=#709724>{1}</color></color>')
             finally:
                 result.close()
-        with browser.get(status['error_report_url']) as response:
-            self.assertEqual(response.status_code, 200)
-            rows = list(csv.reader(io.StringIO(response.data.decode('utf-8-sig'))))
-        expected_reason = '原文校验失败：标签开闭配对或嵌套错误'
-        self.assertEqual(rows[1:], [['工作表「ui_text」', '2', expected_reason],
-                                    ['工作表「robot_name」', '2', expected_reason]])
-        self.assertEqual(app.test_client().get(status['error_report_url']).status_code, 404)
         self.assertEqual(post.call_count, 1)
 
     def test_a_repair_with_a_changed_placeholder_blocks_api_results(self):

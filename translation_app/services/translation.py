@@ -15,7 +15,7 @@ import requests
 
 from . import provider_runtime
 from .batch_grouping import related_groups
-from .protected_text import ProtectionError, validate_protected, validate_source
+from .protected_text import ProtectionError, validate_protected
 from .resources import load_resources as _resources
 from .settings import DEFAULT_BATCH_SIZE
 from .translation_state import Checkpoint, TranslationValidationError, check_cancelled, fingerprint, output_lock
@@ -330,6 +330,8 @@ def _validate_rows(rows, response):
             failures[row_id] = {'draft_text': draft, 'issue': str(error)}
         else:
             output[row_id] = draft
+    if failures:
+        print('\n'.join(f'第 {row_id + 1} 行校对失败：{failure["issue"]}；文本：{failure["draft_text"]!r}' for row_id, failure in failures.items()), flush=True)
     return output, failures
 
 
@@ -607,23 +609,13 @@ def _translate_mapped(read, project_id, language, settings, progress, provider, 
                 checkpoint.save(exact)
             translated.update(exact)
         row_issues = {}
-        invalid_sources = set()
         pending_rows = []
         for row_index, (row_id, source, context) in enumerate(unique):
             if row_index % 256 == 0:
                 check_cancelled(settings)
             if row_id in translated:
                 continue
-            try:
-                validate_source(source)
-            except ProtectionError as error:
-                reason = f'原文校验失败：{error}'
-                if write is None:
-                    raise TranslationValidationError(f'第 {row_id + 1} 行{reason}') from None
-                row_issues[row_id] = reason
-                invalid_sources.add(row_id)
-            else:
-                pending_rows.append((row_id, source, context))
+            pending_rows.append((row_id, source, context))
         smart = bool(settings.get('use_smart_budget', True))
         groups = (related_groups(pending_rows, check_cancelled=lambda: check_cancelled(settings))
                   if smart else ((row,) for row in pending_rows))
@@ -736,7 +728,7 @@ def _translate_mapped(read, project_id, language, settings, progress, provider, 
         for (name, row_id), representative in positions.items():
             if representative in row_issues:
                 issues.append((name, row_id, row_issues[representative]))
-                retryable_rows += representative not in invalid_sources
+                retryable_rows += 1
             else:
                 results[name][row_id] = translated[representative]
         if write:

@@ -6,7 +6,7 @@ X-API-Key: LOCATOOL_API_KEY
 
 {
   "game_id": "s06",
-  "target_language": "english",
+  "target_language": "french",
   "model":"openai/gpt-6-luna-pro",
   "texts": [
     {"id": "0", "source_text": "英雄等级到了{1},才能解锁",
@@ -34,5 +34,5 @@ Content-Type: application/json
 
 {
   "game_id": "s06",
-  "target_language": "english"
+  "target_language": "german"
 }
