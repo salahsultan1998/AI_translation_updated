@@ -33,6 +33,6 @@ X-API-Key: LOCATOOL_API_KEY
 Content-Type: application/json
 
 {
-  "game_id": "s06",
-  "target_language": "german"
+  "game_id": "tarbi3a_baloot",
+  "target_language": "arabic"
 }

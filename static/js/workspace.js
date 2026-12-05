@@ -25,13 +25,16 @@
   const knowledgeStatus = $('knowledge-status');
   function preloadResources(language, refresh = false) {
     const existing = resourcePreloads.get(language);
-    if (existing) return existing.promise;
+    if (!refresh && existing && (existing.expiresAt === undefined || existing.expiresAt > Date.now())) {
+      return existing.promise;
+    }
     const entry = {};
     resourcePreloads.set(language, entry);
     if (knowledgeStatus && $('language').value === language) knowledgeStatus.textContent = '正在加载项目知识库…';
     entry.promise = request(`/api/projects/${encodeURIComponent(projectId)}/knowledge/preload`, {
       method: 'POST', body: {language, include_lists: true, refresh}
     }).then(result => {
+      entry.expiresAt = Date.now() + result.expires_in * 1000;
       for (const [kind, rows] of Object.entries(result.libraries)) {
         rows.sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at) || a.id.localeCompare(b.id));
         result.libraries[kind] = { rows, scenes: [...new Set(rows.map(row => row.scene).filter(Boolean))].sort() };
@@ -169,7 +172,7 @@
     promptLanguage = $('language').value;
     if (configOpen) loadPrompts();
     library?.languageChanged();
-    if (library && !accessManaged) preloadResources(promptLanguage).catch(() => {});
+    if (knowledgeStatus) preloadResources(promptLanguage).catch(() => {});
   });
   window.addEventListener('beforeunload', event => { if (promptsDirty()) { event.preventDefault(); event.returnValue = ''; } });
   const inputButtons = [...document.querySelectorAll('[data-input]')];
@@ -652,5 +655,9 @@
     syncTranslationControls();
     previousLanguageName = current;
   });
-  if (library && !accessManaged) preloadResources($('language').value).catch(() => {});
+  window.addEventListener('pagehide', () => resourcePreloads.clear());
+  window.addEventListener('pageshow', event => {
+    if (event.persisted && knowledgeStatus) preloadResources($('language').value).catch(() => {});
+  });
+  if (knowledgeStatus) preloadResources($('language').value).catch(() => {});
 })();

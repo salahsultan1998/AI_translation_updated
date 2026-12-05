@@ -9,6 +9,7 @@ from unittest.mock import MagicMock, patch
 from translation_app import create_app
 from translation_app.jobs import process_one
 from translation_app.services.translation import translate_file
+from translation_app.services.workspace_access import WorkspaceAccess
 
 
 class KnowledgePreloadTests(unittest.TestCase):
@@ -114,6 +115,22 @@ class KnowledgePreloadTests(unittest.TestCase):
                                     json={'language': 'arabic'})
         self.assertEqual(response.status_code, 403)
         self.create_database.assert_not_called()
+
+    def test_managed_workspace_reuses_knowledge_after_visiting_another_project(self):
+        self.app.config['WORKSPACE_ACCESS_ENABLED'] = True
+        self.create_database.for_server.return_value = self.engine
+        access = WorkspaceAccess(True, {})
+        with patch('translation_app.web.access.WorkspaceAccess.load', return_value=access):
+            first = self.client.get('/projects/tarbi3a_baloot')
+            self.assertIn('id="knowledge-status"', first.text)
+            for project, language in (('tarbi3a_baloot', 'arabic'), ('s06', 'english'),
+                                      ('tarbi3a_baloot', 'arabic')):
+                self.assertEqual(self.client.get(f'/projects/{project}').status_code, 200)
+                result = self.preload(project, language, include_lists=True)
+                self.assertEqual(result.status_code, 200, result.text)
+                self.assertGreater(result.json['expires_in'], 0)
+                self.assertEqual((result.json['terms'], result.json['memory']), (1, 1))
+        self.assertEqual(self.row_scans, 2)
 
     def test_authenticated_workspace_requires_login(self):
         response = self.app.test_client().get('/api/projects/tarbi3a_baloot/knowledge/terms/entries?language=arabic')

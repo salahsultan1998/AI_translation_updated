@@ -13,7 +13,7 @@
       <span class="workspace-icon" aria-hidden="true">{% if project.icon %}<img src="{{ url_for('static', filename=project.icon) }}" alt="" width="56" height="56">{% else %}{{ project.name[:1] }}{% endif %}</span>
       <div>
         <h1 class="title">{{ project.name }}</h1>
-        {% if not project.direct and not access_managed %}<p id="knowledge-status" class="muted small" role="status"></p>{% endif %}
+        {% if show_knowledge and not workspace_access_preview %}<p id="knowledge-status" class="muted small" role="status"></p>{% endif %}
       </div>
     </div>
     <label class="language-label"><span>目标语言</span><select id="language">{% for lang in project.languages %}<option value="{{ lang.id }}">{{ lang.name }}</option>{% endfor %}</select></label>
@@ -105,5 +105,5 @@
 {% block scripts %}
 <script src="{{ url_for('static', filename='js/manual-grid.js', v='term-grid-1') }}" defer></script>
 {% if show_knowledge %}<script src="{{ url_for('static', filename='js/knowledge.js', v='knowledge-access-1') }}" defer></script>{% endif %}
-<script src="{{ url_for('static', filename='js/workspace.js', v='workspace-access-1') }}" defer></script>
+<script src="{{ url_for('static', filename='js/workspace.js', v='workspace-cache-1') }}" defer></script>
 {% endblock %}
