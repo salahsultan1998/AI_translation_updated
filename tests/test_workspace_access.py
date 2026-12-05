@@ -67,16 +67,18 @@ class WorkspaceAccessTests(unittest.TestCase):
         with self.client.session_transaction() as session:
             return session['csrf']
 
-    def login(self, *, admin=False, mode='user'):
-        response = self.client.post('/login', data={'login_mode': mode, 'password': 'placeholder',
+    def login(self, *, admin=False):
+        response = self.client.post('/login', data={'password': 'placeholder',
                                     'email': 'admin@example.com' if admin else 'member@example.com',
                                     'csrf_token': self.csrf()})
         if response.status_code == 302:
             self.client.get(response.location)
         return response
 
-    def test_admin_login_verifies_role_and_admin_page_checks_it_again(self):
-        self.assertEqual(self.login(mode='admin').status_code, 403)
+    def test_admin_routes_reject_signed_out_users_and_members(self):
+        form = self.client.get('/login').text
+        self.assertIn('<button type="submit">登录</button>', form)
+        self.assertNotIn('name="login_mode"', form)
         self.assertEqual(self.client.get('/admin/access').status_code, 302)
         self.assertEqual(self.login().status_code, 302)
         self.assertEqual(self.client.get('/admin/access').status_code, 403)
@@ -108,8 +110,9 @@ class WorkspaceAccessTests(unittest.TestCase):
                              headers={'X-CSRF-Token': self.csrf()}).status_code, 403)
 
     def test_admin_creates_translate_only_and_saves_each_scope(self):
-        result = self.login(admin=True, mode='admin')
+        result = self.login(admin=True)
         self.assertEqual(result.status_code, 302)
+        self.assertIn('权限管理', self.client.get('/projects').text)
         self.assertIn('权限管理', self.client.get('/projects').text)
         page = self.client.get('/admin/access', query_string={'user': MEMBER})
         self.assertIn('编辑项目权限', page.text)
@@ -176,7 +179,7 @@ class WorkspaceAccessTests(unittest.TestCase):
 
     def test_preview_admin_saves_existing_account_without_enabling_auth_creation_or_api(self):
         self.app.config['WORKSPACE_ACCESS_PREVIEW'] = True
-        self.assertEqual(self.login(admin=True, mode='admin').status_code, 302)
+        self.assertEqual(self.login(admin=True).status_code, 302)
         page = self.client.get('/admin/access', query_string={'user': MEMBER})
         self.assertEqual(page.status_code, 200)
         self.assertNotIn('id="admin-create-open"', page.text)
@@ -194,7 +197,6 @@ class WorkspaceAccessTests(unittest.TestCase):
 
     def test_preview_ordinary_user_can_view_permitted_workspace_but_cannot_save_drafts(self):
         self.app.config['WORKSPACE_ACCESS_PREVIEW'] = True
-        self.assertEqual(self.login(mode='admin').status_code, 403)
         self.assertEqual(self.login().status_code, 302)
         self.assertEqual(self.client.get('/projects/s06').status_code, 200)
         self.assertEqual(self.client.get('/projects/sawa').status_code, 403)
