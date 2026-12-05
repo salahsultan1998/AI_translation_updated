@@ -9,8 +9,8 @@ X-API-Key: LOCATOOL_API_KEY
   "target_language": "french",
   "model":"openai/gpt-6-luna-pro",
   "texts": [
-    {"id": "0", "source_text": "英雄等级到了{1},才能解锁",
-    "context":"这里写简单的备注"} 
+    {"id": "0", "source_text": "使前排受到伤害降低<color=#709724>{1}</color>，持续6秒</color>"} ,
+    {"id":"1","source_text":"请确保您仔细阅读我们的<link=gameHelp:Agreement><color=#da7c51><u><<服务条款>></u></color></link>和<link=gameHelp:Privacy_Policy><color=#da7c51><u><<隐私协议>></u></color></link>,并按'同意'以便继续游戏.'"}
   ]
 }
 

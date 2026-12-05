@@ -30,9 +30,9 @@
 {% block content %}
 {% set level_names = {'none': '不开放', 'read': '只读', 'manage': '可管理'} %}
 <main class="admin-access" aria-labelledby="admin-access-title">
-  <a class="back-link" href="{{ url_for('pages.projects') }}"><span class="chevron" aria-hidden="true"></span>所有工作区</a>
+  <a class="back-link" href="{{ url_for('pages.projects') }}"><span class="chevron" aria-hidden="true"></span>返回</a>
   <header class="admin-heading">
-    <h1 class="title" id="admin-access-title">权限管理</h1>
+    <!-- <h1 class="title" id="admin-access-title">权限管理</h1> -->
     {% if not workspace_access_preview %}
     <button type="button" id="admin-create-open" aria-haspopup="dialog" aria-controls="admin-create-dialog"><span aria-hidden="true">＋</span>创建账号</button>
     {% endif %}

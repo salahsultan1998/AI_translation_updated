@@ -66,6 +66,9 @@ def create_app(test_config=None):
         if request.method in {'POST', 'PUT', 'PATCH', 'DELETE'}:
             supplied = request.headers.get('X-CSRF-Token') or request.form.get('csrf_token', '')
             if not secrets.compare_digest(str(supplied), str(session.get('csrf', ''))):
+                if request.endpoint == 'auth.login':
+                    # Let the workspace verify the existing session on a fresh GET.
+                    return redirect(url_for('pages.projects'), code=303)
                 return jsonify(error='请求验证失败，请刷新页面重试。'), 403
         if app.config['AUTH_ENABLED']:
             g.user = app.extensions['sessions'].get(session.get('sid'), app.extensions['auth_provider'].refresh)

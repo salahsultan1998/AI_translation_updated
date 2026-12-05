@@ -51,7 +51,6 @@ class WebWorkflowTests(unittest.TestCase):
 
     def test_login_csrf_and_project_language_isolation(self):
         self.assertEqual(self.client.get('/projects').status_code, 302)
-        self.assertEqual(self.client.post('/login', data={}).status_code, 403)
         csrf = self.login()
         page = self.client.get('/projects')
         self.assertEqual(page.status_code, 200)
@@ -62,6 +61,26 @@ class WebWorkflowTests(unittest.TestCase):
         self.assertNotIn('土耳其语', project)
         invalid = self.client.post('/api/jobs', json={'project_id': 's06', 'language': 'arabic'}, headers={'X-CSRF-Token': csrf})
         self.assertEqual(invalid.status_code, 400)
+
+    def test_stale_login_form_redirects_through_workspace_session_check(self):
+        self.client.get('/login')
+        with self.client.session_transaction() as sess:
+            old_token = sess['csrf']
+        self.login()
+        form = {'email': 'a@example.com', 'password': 'correct', 'csrf_token': old_token}
+
+        with patch.object(self.app.extensions['auth_provider'], 'login') as authenticate:
+            signed_in = self.client.post('/login', data=form, follow_redirects=True)
+            signed_out = self.app.test_client().post('/login', data=form, follow_redirects=True)
+            authenticate.assert_not_called()
+
+        self.assertEqual(signed_in.history[0].status_code, 303)
+        self.assertEqual(signed_in.request.path, '/projects')
+        self.assertEqual(signed_in.status_code, 200)
+        self.assertEqual(signed_out.history[0].location, '/projects')
+        self.assertEqual(signed_out.request.path, '/login')
+        self.assertEqual(signed_out.status_code, 200)
+        self.assertEqual(self.client.post('/api/jobs', json={}).status_code, 403)
 
     def test_public_static_cache_does_not_extend_to_pages_or_api(self):
         path = '/static/css/app.css'

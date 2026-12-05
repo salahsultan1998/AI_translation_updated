@@ -7,7 +7,7 @@
 {% block styles %}{% if show_knowledge %}<link rel="stylesheet" href="{{ url_for('static', filename='css/knowledge.css', v='localization-design-2') }}">{% endif %}{% endblock %}
 {% block content %}
 <main id="workspace" data-project="{{ project.id }}" data-direct="{{ 'true' if project.direct else 'false' }}" data-access-managed="{{ 'true' if access_managed else 'false' }}">
-  <a class="back-link" href="/projects"><span class="chevron" aria-hidden="true"></span>所有工作区</a>
+  <a class="back-link" href="/projects"><span class="chevron" aria-hidden="true"></span>返回</a>
   <header class="workspace-heading">
     <div class="workspace-identity">
       <span class="workspace-icon" aria-hidden="true">{% if project.icon %}<img src="{{ url_for('static', filename=project.icon) }}" alt="" width="56" height="56">{% else %}{{ project.name[:1] }}{% endif %}</span>
