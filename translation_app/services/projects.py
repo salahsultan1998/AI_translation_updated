@@ -77,6 +77,14 @@ def list_projects():
                 or any(not isinstance(lang, str) or not _ID.fullmatch(lang) for lang in supported)
                 or len(set(supported)) != len(supported)):
             raise ValueError(f"项目语言配置无效：{folder.name}")
+        source_languages = data.get("source_languages", {})
+        if not isinstance(source_languages, dict) or any(
+            source != 'english' or not isinstance(targets, list) or not targets
+            or any(target not in supported or target == source for target in targets)
+            or len(set(targets)) != len(targets)
+            for source, targets in source_languages.items()
+        ):
+            raise ValueError(f"项目源语言配置无效：{folder.name}")
         db_names = [_project_language(folder, lang)["database_name"].strip().casefold() for lang in supported]
         if len(set(db_names)) != len(db_names):
             raise ValueError(f"项目语言数据库名称重复：{folder.name}")
@@ -98,6 +106,17 @@ def validate_selection(project_id, language):
         raise ValueError("该项目不支持此语言")
     folder = CONFIG_ROOT / "projects" / project["id"]
     return project, _project_language(folder, language)
+
+
+def validate_direction(project_id, language, source_language='chinese'):
+    """Validate a target language and an optional project-specific source language."""
+    project, lang = validate_selection(project_id, language)
+    source = source_language.strip().casefold() if isinstance(source_language, str) else None
+    if source not in ('chinese', 'english'):
+        raise ValueError('源语言必须为 chinese 或 english')
+    if source != 'chinese' and language not in project.get('source_languages', {}).get(source, ()):
+        raise ValueError('该项目不支持此源语言和目标语言的组合')
+    return project, lang, source
 
 
 def load_prompt_pair(project_id, language):

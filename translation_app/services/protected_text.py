@@ -5,6 +5,7 @@ import re
 
 _MARKER_PREFIX = re.compile(r'⟦P[0-9]')
 _MARKER_SHAPE = re.compile(r'⟦P[0-9]+_[A-Za-z0-9_]{0,16}⟧')
+_HTML_BREAK = re.compile(r'<br(?=[\s/>])', re.IGNORECASE)
 _TOKENS = re.compile(r"""
     (?P<link_open>\#C\[[^\]\r\n]+\][^\s\#<>:*]+::)
     | (?P<link_close>\*[0-9A-Fa-f]{6}\*[A-Za-z])
@@ -26,10 +27,16 @@ class ProtectionError(ValueError):
     """A missing or changed game control in a translation."""
 
 
-def visible_text(text):
+def visible_text(text, *, control_separator=''):
     """Project the visible prose without modifying the source or translation."""
-    return _TOKENS.sub(lambda match: match[0] if match.lastgroup.startswith('malformed_') else '',
-                       _MARKER_SHAPE.sub('', text))
+    def replace(match):
+        if match.lastgroup.startswith('malformed_'):
+            return match[0]
+        if match.lastgroup == 'tag' and not _HTML_BREAK.match(match[0]):
+            return ''
+        return control_separator
+
+    return _TOKENS.sub(replace, _MARKER_SHAPE.sub(control_separator, text))
 
 
 def validate_protected(source, target):

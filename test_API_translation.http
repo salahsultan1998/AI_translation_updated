@@ -23,7 +23,8 @@ Content-Type: application/json
 
 {
   "game_id": "s06",
-  "target_language": "english"
+  "source_language":"english",
+  "target_language": "french"
 }
 
 
@@ -33,6 +34,6 @@ X-API-Key: LOCATOOL_API_KEY
 Content-Type: application/json
 
 {
-  "game_id": "tarbi3a_baloot",
-  "target_language": "arabic"
+  "game_id": "s06",
+  "target_language": "german"
 }

@@ -15,11 +15,11 @@ import requests
 
 from . import provider_runtime
 from .batch_grouping import related_groups
-from .protected_text import ProtectionError, validate_protected
+from .protected_text import ProtectionError, validate_protected, visible_text
 from .resources import load_resources as _resources
 from .settings import DEFAULT_BATCH_SIZE
 from .translation_state import Checkpoint, TranslationValidationError, check_cancelled, fingerprint, output_lock
-from .projects import load_prompt_pair, validate_selection
+from .projects import load_prompt_pair, validate_direction
 from .spreadsheets import read_mapped_rows, write_translations
 
 _PROTECTED_INSTRUCTIONS = (
@@ -35,11 +35,40 @@ _REPAIR_INSTRUCTIONS = (
     "Return the usual translations JSON."
 )
 _MAX_BATCH_SIZE = 50
+_ENGLISH_SPACING = re.compile(r'[^\S\r\n\v\f\x85\u2028\u2029]+')
+_ENGLISH_PUNCTUATION = str.maketrans({'‘': "'", '’': "'", '‐': '-', '‑': '-'})
+_CASE_SENSITIVE_SOURCE = re.compile(r'\[case-sensitive\]', re.IGNORECASE)
+
+
+def _english_glossary_text(text):
+    return _ENGLISH_SPACING.sub(' ', text.translate(_ENGLISH_PUNCTUATION))
+
+
+def _english_glossary_pattern(text):
+    # Keep contractions and hyphenated words intact, while allowing a possessive suffix.
+    return re.compile(r"(?<!\w)(?<!\w['-])" + re.escape(text) + r"(?!\w)(?!-\w)(?!'(?![sS]\b)\w)")
 
 
 class _ContextIndex:
-    def __init__(self, terms, memory):
+    def __init__(self, terms, memory, source_language='chinese'):
         self.terms, self.memory = terms, memory
+        self.english_terms = None
+        if source_language == 'english':
+            self.english_terms = {}
+            for term, value in terms.items():
+                spelling = _english_glossary_text(term)
+                if not spelling.strip():
+                    continue
+                ordinary, exact = self.english_terms.setdefault(spelling.casefold(), ([], {}))
+                for row in self._variants(value):
+                    note = row.get('note') or ''
+                    entry = dict(row, source_term=term, note=_CASE_SENSITIVE_SOURCE.sub('', note).strip())
+                    if _CASE_SENSITIVE_SOURCE.search(note):
+                        entry['exact_case'] = True
+                        exact.setdefault(_english_glossary_pattern(spelling), []).append(entry)
+                    else:
+                        ordinary.append(entry)
+            self.english_patterns = {key: _english_glossary_pattern(key) for key in self.english_terms}
         self.sources = []
         self.scoped_sources = {}
         for source, value in memory.items():
@@ -55,9 +84,10 @@ class _ContextIndex:
         self.rapid = None
         try:
             import ahocorasick
-            if terms:
+            keys = self.english_terms if self.english_terms is not None else terms
+            if keys:
                 self.automaton = ahocorasick.Automaton()
-                for term in terms:
+                for term in keys:
                     if term:
                         self.automaton.add_word(term, term)
                 if len(self.automaton):
@@ -98,11 +128,38 @@ class _ContextIndex:
         return [row for row in variants if not self._scoped(row)]
 
     def _term_matches(self, source, context):
+        if self.english_terms is not None:
+            yield from self._english_term_matches(source, context)
+            return
         matches = (term for _, term in self.automaton.iter(source)) if self.automaton else (
             term for term in self.terms if term and term in source)
         for term in matches:
             for row in self._applicable(self.terms[term], context):
                 yield term, row
+
+    def _english_term_matches(self, source, context):
+        text = _english_glossary_text(visible_text(source, control_separator='\n'))
+        folded = text.casefold()
+        if self.automaton:
+            matches = {key for end, key in self.automaton.iter(folded)
+                       if self.english_patterns[key].match(folded, end + 1 - len(key))}
+        else:
+            matches = {key for key, pattern in self.english_patterns.items() if pattern.search(folded)}
+        for key in matches:
+            ordinary, exact = self.english_terms[key]
+            remainder = text
+            for pattern, entries in exact.items():
+                if not pattern.search(text):
+                    continue
+                selected = [row for row in self._applicable(ordinary + entries, context) if row.get('exact_case')]
+                if selected:
+                    # Reserve the matching spelling without hiding a separate ordinary occurrence.
+                    remainder = pattern.sub('\n', remainder)
+                    for row in selected:
+                        yield row['source_term'], row
+            if ordinary and (remainder == text or self.english_patterns[key].search(remainder.casefold())):
+                for row in self._applicable(ordinary, context):
+                    yield row['source_term'], row
 
     def exact_target(self, source):
         options = self._variants(self.memory.get(source))
@@ -523,7 +580,8 @@ def _translate_mapped(read, project_id, language, settings, progress, provider, 
         if stage_callback:
             stage_callback(name)
 
-    project, lang = validate_selection(project_id, language)
+    project, lang, source_language = validate_direction(project_id, language, settings.get('source_language', 'chinese'))
+    settings['source_language'] = source_language
     batch_size = settings.get('batch_size', DEFAULT_BATCH_SIZE)
     if type(batch_size) is not int or not 1 <= batch_size <= _MAX_BATCH_SIZE:
         raise ValueError('每批行数必须在 1 到 50 之间')
@@ -565,7 +623,7 @@ def _translate_mapped(read, project_id, language, settings, progress, provider, 
     mark = time.perf_counter()
     checkpoint = None
     if output_path is not None:
-        version = fingerprint({
+        identity = {
             'version': 3, 'rows': unique, 'positions': list(positions.items()),
             'project': project_id, 'database': project.get('database_id'),
             'language': language, 'target': lang['database_name'], 'mappings': mappings,
@@ -578,8 +636,10 @@ def _translate_mapped(read, project_id, language, settings, progress, provider, 
             'custom_instructions': settings.get('custom_instructions', ''),
             'exact_memory': bool(settings.get('use_exact_memory')),
             'terms': terms, 'memory': memory,
-        })
-        checkpoint = Checkpoint(output_path, version)
+        }
+        if source_language != 'chinese':
+            identity['source_language'] = source_language
+        checkpoint = Checkpoint(output_path, fingerprint(identity))
     try:
         translated = checkpoint.read() if checkpoint else {}
         # Checkpoints are private, but still validate them before trusting data.
@@ -587,7 +647,7 @@ def _translate_mapped(read, project_id, language, settings, progress, provider, 
             {'row_id': row_id, 'translated_text': text} for row_id, text in translated.items()])
         translated = valid
         restored = len(translated)
-        index = _ContextIndex(terms, memory)
+        index = _ContextIndex(terms, memory, source_language)
         index_lock = threading.Lock()
 
         def build_context(rows):

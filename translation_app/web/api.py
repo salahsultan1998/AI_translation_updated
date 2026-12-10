@@ -18,7 +18,7 @@ from translation_app.services.knowledge import (
     FIELDS, MAX_IMPORT_ROWS, PAGE_SIZE, STATUSES, KnowledgeError, KnowledgeStore,
     entry_refs, entry_status, entry_values, paste_rows,
 )
-from translation_app.services.projects import get_project, validate_selection
+from translation_app.services.projects import get_project, validate_direction, validate_selection
 from translation_app.services.prompt_editor import PromptConflict, PromptUnavailable, prompt_settings, read_prompts, save_prompt
 from translation_app.services.settings import translation_settings
 from translation_app.services.spreadsheets import has_mapped_rows, inspect_file, read_knowledge_rows
@@ -70,12 +70,13 @@ def engine():
 @api.post('/projects/<project_id>/knowledge/preload')
 def preload_knowledge(project_id):
     data = payload()
-    project, language = validate_selection(project_id, data.get('language'))
+    project, language, source_language = validate_direction(project_id, data.get('language'),
+                                                            data.get('source_language', 'chinese'))
     if project['direct']:
         raise ValueError('直接翻译不使用项目知识库')
     grant = require_project(project)
     from translation_app.services.resources import preload_resources
-    settings = {'access_token': g.user['access_token'],
+    settings = {'access_token': g.user['access_token'], 'source_language': source_language,
                 '_limiter_root': str(current_app.extensions['jobs'].root / 'provider-slots')}
     editable_by_kind = None
     if grant is not None:
@@ -181,7 +182,7 @@ def remove_upload(upload_id):
 def create_job():
     data = payload()
     project_id, language = data.get('project_id'), data.get('language')
-    project, _ = validate_selection(project_id, language)
+    project, _, source_language = validate_direction(project_id, language, data.get('source_language', 'chinese'))
     grant = require_project(project)
     settings = translation_settings(data)
     if 'manual_rows' in data:
@@ -234,7 +235,8 @@ def create_job():
     store = current_app.extensions['jobs']
     if sum(item['status'] in {'queued', 'running', 'cancelling'} for item in store.list(owner(), limit=100)) >= 3:
         raise ValueError('同时最多提交三个任务，请等待已有任务完成')
-    job = store.create(owner(), project_id, language, filename, raw, mappings, settings)
+    job = store.create(owner(), project_id, language, filename, raw, mappings, settings,
+                       source_language=source_language)
     return jsonify(job), 202
 
 
@@ -298,7 +300,7 @@ def retry_job(job_id):
     job = accessible_job(job_id)
     if not job:
         return jsonify(error='任务不存在'), 404
-    validate_selection(job['project_id'], job['language'])
+    validate_direction(job['project_id'], job['language'], job['source_language'])
     return jsonify(store.retry(owner(), job_id, g.user['access_token'])), 202
 
 
@@ -378,8 +380,9 @@ def knowledge_error(error):
     return jsonify(error=str(error)), error.status
 
 
-def knowledge_store(project_id, kind, language):
-    project, lang = validate_selection(project_id, language)
+def knowledge_store(project_id, kind, data):
+    project, lang, source_language = validate_direction(project_id, data.get('language'),
+                                                        data.get('source_language', 'chinese'))
     if project['direct']:
         raise ValueError('直接翻译没有项目知识库。')
     if not g.user['access_token']:
@@ -387,7 +390,7 @@ def knowledge_store(project_id, kind, language):
     access = workspace_access()
     editable = access.knowledge(project, kind) if access else None
     return KnowledgeStore(engine(), project['database_id'].strip().lower(), lang['database_name'].strip().lower(),
-                          kind, editable=editable)
+                          kind, editable=editable, source_language=source_language)
 
 
 def knowledge_filters():
@@ -401,7 +404,7 @@ def knowledge_filters():
 
 @api.get('/projects/<project_id>/knowledge/<kind>/entries')
 def knowledge_entries(project_id, kind):
-    store = knowledge_store(project_id, kind, request.args.get('language'))
+    store = knowledge_store(project_id, kind, request.args)
     editable = store.require_access()
     filters = knowledge_filters()
     page = request.args.get('page', '1')
@@ -412,7 +415,7 @@ def knowledge_entries(project_id, kind):
 
 @api.get('/projects/<project_id>/knowledge/<kind>/snapshot')
 def knowledge_snapshot(project_id, kind):
-    store = knowledge_store(project_id, kind, request.args.get('language'))
+    store = knowledge_store(project_id, kind, request.args)
     editable = store.require_access()
     return jsonify(rows=store.snapshot_rows(), editable=editable, page_size=PAGE_SIZE)
 
@@ -422,7 +425,7 @@ def knowledge_export(project_id, kind):
     from openpyxl import Workbook
     from openpyxl.cell import WriteOnlyCell
 
-    store = knowledge_store(project_id, kind, request.args.get('language'))
+    store = knowledge_store(project_id, kind, request.args)
     store.require_access()
     filters = knowledge_filters()
     workbook = Workbook(write_only=True)
@@ -457,7 +460,7 @@ def knowledge_export(project_id, kind):
 @api.post('/projects/<project_id>/knowledge/<kind>/entries')
 def knowledge_create(project_id, kind):
     data = payload()
-    store = knowledge_store(project_id, kind, data.get('language'))
+    store = knowledge_store(project_id, kind, data)
     store.require_access(edit=True)
     entry = entry_values(data.get('entry'), kind)
     count = store.mutate('create', rows=[entry], status=entry_status(data.get('status', 'active')))
@@ -467,7 +470,7 @@ def knowledge_create(project_id, kind):
 @api.patch('/projects/<project_id>/knowledge/<kind>/entries/<entry_id>')
 def knowledge_edit(project_id, kind, entry_id):
     data = payload()
-    store = knowledge_store(project_id, kind, data.get('language'))
+    store = knowledge_store(project_id, kind, data)
     store.require_access(edit=True)
     entry = entry_values(data.get('entry'), kind)
     refs = entry_refs([{'id': entry_id, 'version': data.get('version')}])
@@ -477,7 +480,7 @@ def knowledge_edit(project_id, kind, entry_id):
 @api.post('/projects/<project_id>/knowledge/<kind>/bulk')
 def knowledge_bulk(project_id, kind):
     data = payload()
-    store = knowledge_store(project_id, kind, data.get('language'))
+    store = knowledge_store(project_id, kind, data)
     store.require_access(edit=True)
     change = data.get('action')
     if change not in ('status', 'delete'):
@@ -490,7 +493,7 @@ def knowledge_bulk(project_id, kind):
 @api.post('/projects/<project_id>/knowledge/<kind>/import/preview')
 def knowledge_import_preview(project_id, kind):
     data = payload()
-    store = knowledge_store(project_id, kind, data.get('language'))
+    store = knowledge_store(project_id, kind, data)
     store.require_access(edit=True)
     if 'paste' in data:
         origin, rows = 'paste', paste_rows(data['paste'])
@@ -519,7 +522,7 @@ def knowledge_import_preview(project_id, kind):
 @api.post('/projects/<project_id>/knowledge/<kind>/import')
 def knowledge_import(project_id, kind):
     data = payload()
-    store = knowledge_store(project_id, kind, data.get('language'))
+    store = knowledge_store(project_id, kind, data)
     store.require_access(edit=True)
     plan_id = data.get('plan_id')
     if not isinstance(plan_id, str) or not re.fullmatch(r'[0-9a-f]{32}', plan_id):
@@ -529,7 +532,8 @@ def knowledge_import(project_id, kind):
         plan = json.loads(path.read_text(encoding='utf-8'))
     except (OSError, json.JSONDecodeError):
         raise ValueError('请重新预览导入内容。') from None
-    if plan['scope'] != store.scope or time.time() - plan['created'] > 3600:
+    scope = {'p_source_language': 'chinese', **plan['scope']}
+    if scope != store.scope or time.time() - plan['created'] > 3600:
         raise ValueError('预览已过期或所属知识库已切换，请重新预览。')
     count = store.mutate('import', rows=plan['rows'], status='pending', origin=plan['origin'])
     return jsonify(count=count, skipped=len(plan['rows']) - count)

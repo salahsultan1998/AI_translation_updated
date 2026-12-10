@@ -58,6 +58,8 @@ class JobStore:
             for name in ('queued_at', 'started_at', 'queue_seconds'):
                 if name not in columns:
                     db.execute(f'ALTER TABLE jobs ADD COLUMN {name} REAL')
+            if 'source_language' not in columns:
+                db.execute("ALTER TABLE jobs ADD COLUMN source_language TEXT NOT NULL DEFAULT 'chinese'")
         try:
             os.chmod(self.database, 0o600)
         except OSError:
@@ -91,7 +93,8 @@ class JobStore:
         mapping = mappings.get('CSV_Sheet', {})
         input_mode = 'manual' if isinstance(mapping, dict) and mapping.get('_manual_entry') is True else 'file'
         return {"id": row["id"], "project_id": row["project_id"],
-                "language": row["language"], "filename": row["filename"],
+                "language": row["language"], "source_language": row["source_language"],
+                "filename": row["filename"],
                 "input_mode": input_mode,
                 "selected_sheets": list(mappings),
                 "status": status, "completed": row["completed"],
@@ -124,7 +127,7 @@ class JobStore:
         return row is not None
 
     def create(self, owner_id: str, project_id: str, language: str, filename: str,
-               file_bytes: bytes, mappings: dict, settings: dict) -> dict:
+               file_bytes: bytes, mappings: dict, settings: dict, *, source_language='chinese') -> dict:
         if not owner_id or not project_id or not language:
             raise ValueError("Owner, project and language are required")
         filename = Path(filename.replace("\\", "/")).name
@@ -150,10 +153,10 @@ class JobStore:
                 json.dump(retry_settings, fh, ensure_ascii=False)
             with self._connect() as db:
                 db.execute("""INSERT INTO jobs
-                    (id, owner_id, project_id, language, filename, extension, mappings,
+                    (id, owner_id, project_id, language, source_language, filename, extension, mappings,
                      settings, status, message, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?)""",
-                    (job_id, owner_id, project_id, language, filename, ext, mapped, opts,
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?)""",
+                    (job_id, owner_id, project_id, language, source_language, filename, ext, mapped, opts,
                      "等待处理", now, now))
         except Exception:
             shutil.rmtree(folder, ignore_errors=True)
@@ -395,7 +398,8 @@ def process_one(store: JobStore, translator: Callable | None = None, *,
 
         job['settings'].update(_stage_callback=stage, _cancel_event=cancelled,
                                _cancel_check=check_stop,
-                               _limiter_root=str(store.root / 'provider-slots'), _job_id=job['id'])
+                               _limiter_root=str(store.root / 'provider-slots'), _job_id=job['id'],
+                               source_language=job['source_language'])
         if auth_enabled() and workspace_access_enabled():
             from .services.database import ProjectDatabase
             from .services.projects import get_project

@@ -9,5 +9,8 @@
     "german",
     "french"
   ],
+  "source_languages": {
+    "english": ["german", "french"]
+  },
   "direct": false
 }

@@ -10,9 +10,11 @@ from unittest.mock import patch
 from openpyxl import Workbook, load_workbook
 
 from translation_app.services import projects
-from translation_app.services.projects import load_prompt_pair, get_project, list_languages, list_projects, validate_selection
+from translation_app.services.projects import (
+    get_project, list_languages, list_projects, load_prompt_pair, validate_direction, validate_selection,
+)
 from translation_app.services.spreadsheets import CSV_SHEET, inspect_file, read_mapped_rows
-from translation_app.services.translation import _prepare_batches, translate_file
+from translation_app.services.translation import _ContextIndex, _prepare_batches, translate_file
 
 
 def prompt_text(project, language):
@@ -28,6 +30,16 @@ class ProjectConfigurationTests(unittest.TestCase):
         for project, language in [('s06', 'arabic'), ('sawa', 'english'), ('tarbi3a_baloot', 'english')]:
             with self.assertRaises(ValueError):
                 validate_selection(project, language)
+
+    def test_english_source_is_limited_to_s06_german_and_french(self):
+        self.assertEqual(validate_direction('s06', 'english')[2], 'chinese')
+        self.assertEqual(validate_direction('s06', 'german', ' English ')[2], 'english')
+        self.assertEqual(validate_direction('s06', 'french', 'english')[2], 'english')
+        self.assertEqual(validate_direction('direct', 'german')[2], 'chinese')
+        for project, target, source in [('s06', 'english', 'english'), ('direct', 'german', 'english'),
+                                        ('s06', 'german', 'german'), ('s06', 'german', None)]:
+            with self.subTest(project=project, target=target, source=source), self.assertRaises(ValueError):
+                validate_direction(project, target, source)
 
     def test_project_specific_prompt_does_not_leak(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -210,6 +222,24 @@ class SpreadsheetTranslationTests(unittest.TestCase):
         self.assertIn('英雄 : Hero', received[0][1])
         self.assertEqual('S06 English instructions', received[0][2])
 
+    def test_english_jobs_use_selected_glossary_direction_and_original_row_text(self):
+        source, output = self.folder/'source.csv', self.folder/'output.csv'
+        source.write_text('source\n"Join the GUILD  WAR, {0}."\n', encoding='utf-8')
+        received = []
+
+        def resources(project, language, settings):
+            self.assertEqual(settings['source_language'], 'english')
+            return {'Guild War': {'target': 'Gildenkrieg'}}, {}, ''
+
+        def provider(rows, system, language, context, settings):
+            received.append((rows[0][1], context))
+            return [{'row_id': rows[0][0], 'translated_text': 'Tritt dem Gildenkrieg bei, {0}.'}]
+
+        translate_file(source, output, 's06', 'german', {CSV_SHEET: {'source': 'source', 'target': 'target'}},
+                       {'source_language': 'english'}, provider=provider, resource_loader=resources)
+        self.assertEqual(received[0][0], 'Join the GUILD  WAR, {0}.')
+        self.assertIn('Guild War : Gildenkrieg', received[0][1])
+
     def test_progress_is_visible_before_loading_project_context(self):
         source, output = self.folder/'source.csv', self.folder/'output.csv'
         source.write_text('source\n你好\n', encoding='utf-8')
@@ -223,6 +253,52 @@ class SpreadsheetTranslationTests(unittest.TestCase):
                        progress, provider=lambda rows, *_: [{'row_id': rows[0][0], 'translated_text': 'Hello'}],
                        resource_loader=resources)
         self.assertEqual(events[:2], [(0, 1), 'resources'])
+
+
+class EnglishGlossaryTests(unittest.TestCase):
+    def test_matches_whole_words_and_phrases_with_or_without_automaton(self):
+        index = _ContextIndex({'War': 'Krieg', 'Guild War': 'Gildenkrieg', "King's Guard": 'Königsgarde',
+                               'first-class': 'erstklassig'}, {}, 'english')
+        for use_fallback in (False, True):
+            if use_fallback:
+                index.automaton = None
+            with self.subTest(use_fallback=use_fallback):
+                text = "The GUILD\u00a0  WAR’s first‑class King’s Guard."
+                self.assertEqual(
+                    {term for term, _ in index._term_matches(text, '')},
+                    {'War', 'Guild War', "King's Guard", 'first-class'})
+                self.assertEqual(list(index._term_matches('Warfare, warlord, pre-war, {War}, <b title="War">.</b>', '')), [])
+                self.assertNotIn('Guild War', {term for term, _ in index._term_matches('Guild\nWar', '')})
+
+    def test_context_selects_the_original_term_among_casefolded_variants(self):
+        index = _ContextIndex({'Hero': {'target': 'Held'}, 'HERO': {'target': 'Champion', 'string_key': 'mode'}},
+                              {}, 'english')
+        self.assertEqual(index.references('hero', 'mode')[0], {'HERO : Champion'})
+        self.assertEqual(index.references('hero')[0], {'Hero : Held'})
+
+    def test_explicit_source_case_preserves_the_original_target_note(self):
+        index = _ContextIndex({'US': {'target': 'USA', 'note': '[case-sensitive] 专用名词'}}, {}, 'english')
+        self.assertEqual(index.references('Contact US.')[0], {'US : USA (Rule: 专用名词)'})
+        self.assertEqual(index.references('Contact us.')[0], set())
+
+    def test_exact_case_reserves_only_its_eligible_occurrences(self):
+        index = _ContextIndex({'US': {'target': 'USA', 'note': '[case-sensitive]', 'scene': 'country'},
+                               'us': 'uns'}, {}, 'english')
+        self.assertEqual(index.references('Contact US.', 'country')[0], {'US : USA'})
+        self.assertEqual(index.references('Contact US.', 'dialogue')[0], {'us : uns'})
+        self.assertEqual(index.references('The US called us.', 'country')[0], {'US : USA', 'us : uns'})
+
+    def test_protected_controls_separate_words_and_inline_tags_keep_visible_phrases(self):
+        index = _ContextIndex({'password': 'Passwort', 'Battle Pass': 'Kampfpass', 'Pass': 'Pass'}, {}, 'english')
+        for source in ('pass{1}word', 'pass\\nword', 'pass\nword', 'pass<br/>word'):
+            with self.subTest(source=source):
+                self.assertNotIn('password : Passwort', index.references(source)[0])
+        self.assertEqual(index.references('Battle <b>Pass</b>{1}')[0], {'Battle Pass : Kampfpass', 'Pass : Pass'})
+
+    def test_chinese_source_still_uses_contiguous_literal_matching(self):
+        index = _ContextIndex({'英雄': 'Hero', 'War': 'Krieg'}, {})
+        self.assertEqual(index.references('召唤英雄 Warship')[0], {'英雄 : Hero', 'War : Krieg'})
+        self.assertEqual(index.references('召唤英 雄 war')[0], set())
 
 
 if __name__ == '__main__':

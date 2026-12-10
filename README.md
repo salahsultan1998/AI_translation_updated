@@ -10,9 +10,11 @@ Flask 多项目翻译工作台。用户选择项目或「直接翻译」，在�
 | Tarbia Baloot | 阿拉伯语 | `Tarbi3a_Baloot` |
 | Baloot Challenges | 阿拉伯语 | `Baloot_Challenges` |
 | sawa | 阿拉伯语、土耳其语 | `sawa` |
-| S06 | 英语、德语、法语 | `S06` |
+| S06 | 中文 → 英语、德语、法语 / 英语 → 德语、法语 | `S06` |
 
 项目与语言的限制同时在界面和服务器端检查。数据库操作沿用原项目标识及原有的小写规范。DM_03 未列入新应用，未删除数据库中的任何记录。
+
+S06 工作区默认选择中文原文。使用已审英文时，选择「英语」作为源语言，再提交手动输入或映射 Excel/CSV 的英文列。德语和法语分别提交任务。
 
 ## 手动输入与 Excel
 
@@ -22,16 +24,19 @@ Flask 多项目翻译工作台。用户选择项目或「直接翻译」，在�
 
 ## 项目知识库
 
-在工作区打开「项目知识库」，选择「术语库」或「历史翻译」。两页均可查原文与译文、按场景及状态筛选、手动新增、粘贴 Excel 行、导入 CSV/XLSX，并导出筛选后的 XLSX。历史翻译可额外通过字符串 Key 检索。项目和目标语言限定读写范围。
+在工作区打开「项目知识库」，选择「术语库」或「历史翻译」。两页均可查原文与译文、按场景及状态筛选、手动新增、粘贴 Excel 行、导入 CSV/XLSX，并导出筛选后的 XLSX。历史翻译可额外通过字符串 Key 检索。项目、源语言和目标语言限定读写范围。S06 的英→德和英→法从各自的库导入和读取。
 
 - 手动新增默认「可用」。批量粘贴和文件导入先预览新增、相同、冲突、无效行，确认后只保存新增项，初始状态为「待确认」。
 - 「可用」条目进入翻译参考。「待确认」和「已归档」条目仍可管理。已有记录迁移后继续作为参考，历史译文经编辑或明确设为「可用」后才有资格直接复用。
 - 复选框可选择多条，表头只全选本页。翻页保留选择，切换知识库、语言或筛选条件会清空选择。批量改状态可用于启用、暂停和归档，批量删除需要确认。任一条目的版本过期时，数据库拒绝整批操作。
 - 场景限定词条的适用范围。同一原文可保留不同场景或不同字符串 Key 的历史译文。在翻译行的「上下文」内填写相同的场景或字符串 Key，可获得对应参考。
+- S06 英文原文按整词和完整短语匹配术语，普通词兼容大小写。缩略词或专名原文需要严格区分大小写时，在该条备注加入 `[case-sensitive]`。
 
 ### 现有 Supabase 项目的升级
 
 先备份 Supabase，并暂停旧版写入。在已有 `public.glossaries` 和 `public.translation_memory` 的环境运行 [知识库迁移](supabase/migrations/20261125093234_knowledge_management.sql)。迁移复制两张表的原有条目，包括未挂载的 DM_03，并保留原表供管理员核对。新版 Web、Worker 和外部 API 一起切换。原表的匿名及普通用户授权会被收回。
+
+部署 S06 英文输入前，对已有新版知识库运行[源语言迁移](supabase/migrations/20261209124850_knowledge_source_languages.sql)。既有条目和导出版本归入中文方向。待 Web、Worker 和外部 API 都升级后，再导入英文术语和历史翻译并使用英文请求。
 
 ### 工作台账号与项目权限
 
@@ -123,6 +128,12 @@ Gunicorn 不会启动内置的本地 worker，生产环境仍需单独运行并�
 
 将原 API 地址的 `POST /v1/translate` 转发给此进程，调用请求和成功响应沿用旧格式。传入 `game_id`、`target_language` 和 `texts`，`texts` 包含一条或多条记录。每条可传 `id` 和 `context`，译文按原顺序返回并带回原 ID。可选项包括 `model`、`batch_size`、`use_smart_budget` 和 `custom_instructions`。知识库和校验始终启用，旧请求可继续传 `validate: true` 和 `use_rag: true`。备用模型沿用服务器的 `OPENROUTER_FALLBACK_MODEL`。
 
+`/v1/translate`、`/v1/glossary` 和 `/v1/history` 支持可选的 `source_language`，省略时按 `chinese` 处理。`english` 仅用于 S06 的德语和法语目标。显式传入源语言时，成功响应会回显标准化的 `source_language`。例如将英文原文翻成德语的请求正文如下。
+
+```json
+{"game_id":"s06","source_language":"english","target_language":"german","texts":[{"id":"reward.claim","source_text":"Claim reward"}]}
+```
+
 沿用已有的 `LOCATOOL_API_KEY`，调用方通过 `X-API-Key` 发送。生产环境在 API 服务端配置 `LOCATOOL_API_SUPABASE_EMAIL` 和 `LOCATOOL_API_SUPABASE_PASSWORD`，使用对提示词、术语和翻译记忆有读取权限的普通 Supabase 账号。现有 Supabase 用户也可用其访问 Token 作为 Bearer 凭据。Flask、FastAPI 和 Worker 使用同一份代码、Supabase 配置和 `LOCATOOL_STORAGE`。网页保存术语或历史翻译会使共享缓存失效，保存提示词后新请求会直接读取新内容。
 
 接口同步等待结果，服务端最多等待 120 秒，超过时返回 HTTP 504。调用方读取超时和反向代理等待上游响应的时间应长于 120 秒，以便收到接口明确的超时响应。超时后，后台停止派发新批次，已发出的模型请求可能继续到结束。
@@ -131,13 +142,13 @@ Gunicorn 不会启动内置的本地 worker，生产环境仍需单独运行并�
 
 向同一个 API 地址发送 `POST /v1/glossary`，沿用 `X-API-Key`，请求正文示例为 `{"game_id":"tarbi3a_baloot","target_language":"arabic"}`。如果反向代理只转发了翻译路径，也要转发 `/v1/glossary` 到同一个 FastAPI 服务。
 
-接口每次读取所选项目和语言的全部「可用」术语。成功响应包含 `game_id`、`target_language`、`count`、`terms`。`terms` 是数组，每条含 `source`、`target`、`scene`、`note`。空场景表示通用，无可用术语时返回 `count: 0` 和 `terms: []`。服务端 Supabase 账号有项目只读权限即可。缺少有效凭据返回 `401`，缺少项目权限返回 `403`。
+接口每次读取所选项目和源／目标语言的全部「可用」术语。成功响应包含 `game_id`、`target_language`、`count`、`terms`。`terms` 是数组，每条含 `source`、`target`、`scene`、`note`。空场景表示通用，无可用术语时返回 `count: 0` 和 `terms: []`。服务端 Supabase 账号有项目只读权限即可。缺少有效凭据返回 `401`，缺少项目权限返回 `403`。
 
 `POST /v1/history` 沿用同样的请求正文、认证方式和权限，返回全部「可用」历史翻译。响应的数组字段是 `history`，每条额外包含 `string_key`。无记录时返回 `count: 0` 和 `history: []`。本地示例见 [test_API_history.http](test_API_history.http)。
 
-两个接口也会返回 `version` 和 `updated_at`，例如 `"v42"` 和 `"2026-11-30T04:00:00+00:00"`。版本按项目、目标语言、库类型独立计数。条目进入或离开「可用」状态，或可用条目的导出字段发生变化时升版。一次批量操作对同一库只升一版。已有库从 `v1` 开始，时间记为启用版本追踪的时间。启用时没有任何条目的库在首次发布前返回 `v1` 和 `updated_at: null`。删除最后一条可用条目后，空列表仍会带上新的版本号和时间。
+两个接口也会返回 `version` 和 `updated_at`，例如 `"v42"` 和 `"2026-11-30T04:00:00+00:00"`。版本按项目、源语言、目标语言、库类型独立计数，调用方使用这四项作为缓存键。条目进入或离开「可用」状态，或可用条目的导出字段发生变化时升版。一次批量操作对同一库只升一版。已有库从 `v1` 开始，时间记为启用版本追踪的时间。启用时没有任何条目的库在首次发布前返回 `v1` 和 `updated_at: null`。删除最后一条可用条目后，空列表仍会带上新的版本号和时间。
 
-上线时，先应用工作区权限迁移与知识库版本迁移，再部署新版 API。
+上线时，先应用工作区权限、知识库版本和源语言迁移，再部署新版 API。
 
 ## 游戏控制符校验与修复
 

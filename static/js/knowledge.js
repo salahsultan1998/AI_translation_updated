@@ -16,18 +16,25 @@
     return item;
   };
 
-  window.createKnowledgeLibrary = ({ panel, projectId, language, request, snapshot, changed, accessManaged }) => {
+  window.createKnowledgeLibrary = ({ panel, projectId, language, sourceLanguage, request, snapshot, changed, accessManaged }) => {
     const $ = id => document.getElementById('kb-' + id);
     const tabs = [...panel.querySelectorAll('[data-kind]')];
     const form = $('form');
     const selected = new Map();
-    const state = { kind: tabs[0].dataset.kind, language: language.value, page: 1, pages: 1, rows: [],
+    const state = { kind: tabs[0].dataset.kind, language: language.value, source: sourceLanguage?.value, page: 1, pages: 1, rows: [],
       editable: false, loading: false, sequence: 0, writing: false, reading: false };
     let noticeTimer, editing, importFile, plan, importMode, importSequence = 0;
     const path = (part = '') => `/api/projects/${encodeURIComponent(projectId)}/knowledge/${state.kind}/${part}`;
-    const params = () => new URLSearchParams({
-      language: state.language, q: $('search').value, scene: $('scenes').value, status: $('filter').value
-    });
+    const directionLabel = () => [sourceLanguage?.selectedOptions[0].textContent, language.selectedOptions[0].textContent]
+      .filter(Boolean).join(' → ');
+    const sameDirection = () => state.language === language.value && state.source === sourceLanguage?.value;
+    function params() {
+      const search = new URLSearchParams({
+        language: state.language, q: $('search').value, scene: $('scenes').value, status: $('filter').value
+      });
+      if (state.source) search.set('source_language', state.source);
+      return search;
+    }
     const formField = name => form.elements.namedItem(name);
 
     function message(text = '', error = false) {
@@ -120,7 +127,7 @@
     }
 
     async function snapshotPage(kind, search) {
-      const { libraries, editable, editable_by_kind: editRights, page_size } = await snapshot(search.get('language'));
+      const { libraries, editable, editable_by_kind: editRights, page_size } = await snapshot(search.get('language'), search.get('source_language') || undefined);
       if (!libraries[kind]) throw new Error('当前账号无法访问此知识库。');
       const { rows, scenes } = libraries[kind];
       const status = search.get('status');
@@ -207,8 +214,10 @@
     }
 
     function setScope(kind) {
+      for (const dialog of panel.querySelectorAll('dialog[open]')) dialog.close();
       state.kind = kind;
       state.language = language.value;
+      state.source = sourceLanguage?.value;
       state.editable = false;
       $('write-actions').hidden = true;
       $('read-only').hidden = true;
@@ -219,7 +228,7 @@
         tab.tabIndex = active ? 0 : -1;
         if (active) $('library').setAttribute('aria-labelledby', tab.id);
       }
-      $('language').textContent = language.selectedOptions[0].textContent;
+      $('language').textContent = directionLabel();
       $('title').textContent = info.name;
       $('description').textContent = info.description;
       $('source-heading').textContent = info.source;
@@ -260,7 +269,8 @@
       if (state.writing || state.loading || !state.editable) return;
       const scope = path();
       const activeLanguage = state.language;
-      const inScope = () => scope === path() && activeLanguage === state.language;
+      const activeSource = state.source;
+      const inScope = () => scope === path() && activeLanguage === state.language && activeSource === state.source;
       state.writing = true;
       syncSelection();
       const controls = dialog ? [...dialog.querySelectorAll('button,input,textarea,select')].filter(control => !control.disabled) : [];
@@ -268,8 +278,8 @@
       message();
       if (dialog) dialogMessage(dialog);
       try {
-        const result = await request(path(part), { method, body: { language: activeLanguage, ...body } });
-        if (result.count) changed(activeLanguage);
+        const result = await request(path(part), { method, body: { language: activeLanguage, source_language: activeSource, ...body } });
+        if (result.count) changed(activeLanguage, activeSource);
         if (!inScope()) return;
         if (dialog) dialog.close();
         selected.clear();
@@ -279,7 +289,7 @@
         if (!inScope()) return;
         if (error.status === 409 || error.status === 403) {
           selected.clear();
-          changed(activeLanguage, true);
+          changed(activeLanguage, activeSource, true);
           await load();
         }
         if (dialog) dialogMessage(dialog, error.message);
@@ -480,7 +490,7 @@
         : { upload_id: importFile.upload_id, sheet: $('sheet').value,
           mapping: Object.fromEntries(fields.map(control => [control.dataset.mapping, control.value])) };
       resetPreview();
-      previewRequest(() => request(path('import/preview'), { method: 'POST', body: { language: state.language, ...source } }), showPreview);
+      previewRequest(() => request(path('import/preview'), { method: 'POST', body: { language: state.language, source_language: state.source, ...source } }), showPreview);
     }
 
     for (const [index, tab] of tabs.entries()) {
@@ -501,7 +511,7 @@
     });
     for (const id of ['scenes', 'filter']) $(id).addEventListener('change', () => { resetFilters(); load(); });
     $('retry').addEventListener('click', () => {
-      changed(state.language, true);
+      changed(state.language, state.source, true);
       message();
       load();
     });
@@ -576,20 +586,20 @@
     window.addEventListener('pagehide', () => { state.sequence++; });
     window.addEventListener('pageshow', event => {
       if (!event.persisted) return;
-      if (!accessManaged) snapshot(state.language).catch(() => {});
+      if (!accessManaged) snapshot(state.language, state.source).catch(() => {});
       if (!panel.hidden) load();
     });
 
     return {
       open() {
-        if (state.language !== language.value) setScope(state.kind);
+        if (!sameDirection()) setScope(state.kind);
         else {
-          $('language').textContent = language.selectedOptions[0].textContent;
+          $('language').textContent = directionLabel();
           load();
         }
       },
-      languageChanged() {
-        if (state.language !== language.value) setScope(state.kind);
+      directionChanged() {
+        if (!sameDirection()) setScope(state.kind);
       }
     };
   };

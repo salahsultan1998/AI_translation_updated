@@ -3,10 +3,19 @@
   const $ = id => document.getElementById(id);
   const workspace = $('workspace');
   const projectId = workspace.dataset.project;
+  const sourceSelect = $('source-language');
+  const targetSelect = $('language');
+  const targetOptions = [...targetSelect.options];
+  const currentSource = () => sourceSelect?.value;
+  const currentDirection = (language, source) => targetSelect.value === language && currentSource() === source;
+  function targetsFor(source) {
+    const allowed = sourceSelect && [...sourceSelect.options].find(option => option.value === source)?.dataset.targets;
+    return allowed ? targetOptions.filter(option => allowed.split(' ').includes(option.value)) : targetOptions;
+  }
   const accessManaged = workspace.dataset.accessManaged === 'true';
   const csrf = document.querySelector('meta[name="csrf-token"]').content;
   const state = { input: 'manual', upload: null, uploadSequence: 0, uploading: false, busy: false,
-    timer: null, languageChanged: false, submitted: null };
+    timer: null, directionChanged: false, submitted: null };
   const node = (tag, text, className) => { const el = document.createElement(tag); if (text != null) el.textContent = text; if (className) el.className = className; return el; };
   const workerHint = node('p', '', 'muted small');
   workerHint.setAttribute('role', 'status');
@@ -19,34 +28,36 @@
   const knowledgePanel = $('knowledge-panel');
   const configPanel = $('config-panel');
   const library = knowledgePanel ? window.createKnowledgeLibrary({
-    panel: knowledgePanel, projectId, language: $('language'), request, accessManaged,
+    panel: knowledgePanel, projectId, language: targetSelect, sourceLanguage: sourceSelect, request, accessManaged,
     snapshot: preloadResources, changed: refreshKnowledge
   }) : null;
   const knowledgeStatus = $('knowledge-status');
-  function preloadResources(language, refresh = false) {
-    const existing = resourcePreloads.get(language);
+  const preloadKey = (language, source) => `${source || 'chinese'}:${language}`;
+  function preloadResources(language, source, refresh = false) {
+    const key = preloadKey(language, source);
+    const existing = resourcePreloads.get(key);
     if (!refresh && existing && (existing.expiresAt === undefined || existing.expiresAt > Date.now())) {
       return existing.promise;
     }
     const entry = {};
-    resourcePreloads.set(language, entry);
-    if (knowledgeStatus && $('language').value === language) knowledgeStatus.textContent = '正在加载项目知识库…';
+    resourcePreloads.set(key, entry);
+    if (knowledgeStatus && currentDirection(language, source)) knowledgeStatus.textContent = '正在加载项目知识库…';
     entry.promise = request(`/api/projects/${encodeURIComponent(projectId)}/knowledge/preload`, {
-      method: 'POST', body: {language, include_lists: true, refresh}
+      method: 'POST', body: {language, source_language: source, include_lists: true, refresh}
     }).then(result => {
       entry.expiresAt = Date.now() + result.expires_in * 1000;
       for (const [kind, rows] of Object.entries(result.libraries)) {
         rows.sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at) || a.id.localeCompare(b.id));
         result.libraries[kind] = { rows, scenes: [...new Set(rows.map(row => row.scene).filter(Boolean))].sort() };
       }
-      if (knowledgeStatus && $('language').value === language && resourcePreloads.get(language) === entry) {
+      if (knowledgeStatus && currentDirection(language, source) && resourcePreloads.get(key) === entry) {
         showKnowledgeStatus(result);
       }
       return result;
     }).catch(error => {
-      if (resourcePreloads.get(language) === entry) {
-        resourcePreloads.delete(language);
-        if (knowledgeStatus && $('language').value === language) knowledgeStatus.textContent = '知识库加载失败，点击开始翻译时将重试。';
+      if (resourcePreloads.get(key) === entry) {
+        resourcePreloads.delete(key);
+        if (knowledgeStatus && currentDirection(language, source)) knowledgeStatus.textContent = '知识库加载失败，点击开始翻译时将重试。';
       }
       throw error;
     });
@@ -57,9 +68,9 @@
       ? `知识库已就绪 · ${result.terms} 条术语 · ${result.memory} 条翻译记忆`
       : '知识库已加载，但缓存未启用，翻译时会重新加载。';
   }
-  function refreshKnowledge(language, refresh = false) {
-    resourcePreloads.delete(language);
-    if ($('language').value === language) preloadResources(language, refresh).catch(() => {});
+  function refreshKnowledge(language, source, refresh = false) {
+    resourcePreloads.delete(preloadKey(language, source));
+    if (currentDirection(language, source)) preloadResources(language, source, refresh).catch(() => {});
   }
 
   function showError(message) { $('error').textContent = message; $('error').hidden = false; $('notice').hidden = true; }
@@ -162,18 +173,6 @@
     if (button.dataset.tab === 'config') loadPrompts();
     if (button.dataset.tab === 'knowledge') library.open();
   }));
-  let promptLanguage = $('language').value;
-  $('language').addEventListener('change', event => {
-    const configOpen = configPanel && !configPanel.hidden;
-    if (configOpen && promptsDirty() && !window.confirm('提示词有未保存的修改，确定切换语言吗？')) {
-      $('language').value = promptLanguage; event.stopImmediatePropagation(); return;
-    }
-    if (promptLanguage !== $('language').value) resourcePreloads.clear();
-    promptLanguage = $('language').value;
-    if (configOpen) loadPrompts();
-    library?.languageChanged();
-    if (knowledgeStatus) preloadResources(promptLanguage).catch(() => {});
-  });
   window.addEventListener('beforeunload', event => { if (promptsDirty()) { event.preventDefault(); event.returnValue = ''; } });
   const inputButtons = [...document.querySelectorAll('[data-input]')];
   function selectInput(mode) {
@@ -357,16 +356,31 @@
     $('sheet-list').replaceChildren(section);
   }
 
-  function guessColumn(columns, aliases) {
-    const matches = columns.filter(column => aliases.includes(column.toLowerCase()));
-    return matches.length === 1 ? matches[0] : '';
+  function guessColumn(columns, ...priorities) {
+    for (const aliases of priorities) {
+      const matches = columns.filter(column => aliases.includes(column.normalize('NFKC').toLowerCase()));
+      if (matches.length) return matches.length === 1 ? matches[0] : '';
+    }
+    return '';
+  }
+
+  function guessSourceColumn(columns, source) {
+    if (source === 'english') {
+      return guessColumn(columns,
+        ['已审英文', '审校英文', '校对英文', '校对后英文', '校对后的英文', '已校对英文', '英文(已校对)',
+          'approved english', 'reviewed english', 'proofread english', 'english (approved)', 'english (reviewed)', 'en_approved', 'en_reviewed'],
+        ['英文', '英语', 'english', 'en']);
+    }
+    return guessColumn(columns, ['原文', '原文术语', '源文本', '中文', '简体中文', 'chinese', 'source', 'source_text', 'text']);
   }
 
   function showSheets(upload) {
     for (const sheet of upload.sheets) {
       sheet.included = sheet.row_count > 0;
-      sheet.source = guessColumn(sheet.columns, ['原文', '原文术语', '源文本', '中文', '简体中文', 'chinese', 'source', 'source_text', 'text']);
-      sheet.context = guessColumn(sheet.columns, ['上下文', 'context', 'text_type', 'type', 'description']);
+      sheet.source = guessSourceColumn(sheet.columns, currentSource());
+      sheet.sources = new Map();
+      sheet.context = guessColumn(sheet.columns, ['上下文', 'context', 'text_type', 'type', 'description'],
+        sourceSelect ? ['key', 'string_key', '字符串 key'] : []);
       sheet.targetColumn = '';
       sheet.newName = $('language').selectedOptions[0]?.textContent || '翻译';
     }
@@ -407,7 +421,7 @@
     }
   });
   function jobPayload() {
-    const payload = { project_id: projectId, language: $('language').value, model: $('model').value, batch_size: Number($('batch-size').value), use_smart_budget: $('batch-mode').value === 'auto', custom_instructions: $('instructions').value, use_exact_memory: $('exact-memory').checked };
+    const payload = { project_id: projectId, language: targetSelect.value, source_language: currentSource(), model: $('model').value, batch_size: Number($('batch-size').value), use_smart_budget: $('batch-mode').value === 'auto', custom_instructions: $('instructions').value, use_exact_memory: $('exact-memory').checked };
     if (state.input === 'manual') {
       state.submitted = manualGrid.snapshot();
       payload.manual_rows = state.submitted.map(({source_text, context, translated_text}) => ({source_text, context, translated_text}));
@@ -451,6 +465,7 @@
   function setJobBusy(busy) {
     state.busy = busy;
     for (const button of inputButtons) button.disabled = busy;
+    if (sourceSelect) sourceSelect.disabled = targetSelect.disabled = busy;
     $('clear-manual').disabled = busy;
     syncTranslationControls();
   }
@@ -475,7 +490,10 @@
     $('stop-job').disabled = Boolean(state.stopPending) || !state.stopJob;
     $('stop-job').textContent = job.status === 'cancelling' ? '正在停止…' : '停止翻译';
     const statuses = {queued:'排队中',running:'正在翻译',complete:'翻译完成',completed:'翻译完成',partial:'翻译部分完成',failed:'翻译失败',interrupted:'任务中断',cancelling:'正在停止翻译…',cancelled:'翻译已停止'};
-    $('job-message').textContent = job.message || statuses[job.status] || job.status;
+    const source = sourceSelect && [...sourceSelect.options].find(option => option.value === (job.source_language || 'chinese'));
+    const target = source && targetOptions.find(option => option.value === job.language);
+    const direction = target ? `${source.textContent} → ${target.textContent} · ` : '';
+    $('job-message').textContent = direction + (job.message || statuses[job.status] || job.status);
     const waitingForWorker = job.worker_online === false && ['queued', 'running', 'cancelling'].includes(job.status);
     workerHint.hidden = !waitingForWorker;
     if (waitingForWorker) workerHint.textContent = job.status === 'queued'
@@ -509,12 +527,13 @@
       if (state.activeJobId !== id || generation !== state.pollGeneration) return;
       const rows = result.rows || [];
       let skipped = 0;
-      const mismatch = job.language !== $('language').value;
-      const available = [...$('language').options].some(option => option.value === job.language);
-      const restoreLanguage = mismatch && state.submittedJob !== id && !state.languageChanged && available;
-      const languageConflict = mismatch && !restoreLanguage;
-      if (restoreLanguage) $('language').value = job.language;
-      if (languageConflict) skipped = rows.length;
+      const source = sourceSelect ? job.source_language || 'chinese' : undefined;
+      const available = targetsFor(source).some(option => option.value === job.language);
+      if (!currentDirection(job.language, source) && state.submittedJob !== id && !state.directionChanged && available) {
+        changeDirection(source, job.language);
+      }
+      const directionConflict = !currentDirection(job.language, source);
+      if (directionConflict) skipped = rows.length;
       else if (state.submittedJob === id && state.submitted) {
         skipped = manualGrid.applyResults(state.submitted, rows);
       } else if (!manualGrid.changed && !manualGrid.hasContent()) {
@@ -522,7 +541,7 @@
         selectInput('manual');
       } else skipped = rows.length;
       if (skipped) {
-        showNotice(languageConflict ? '目标语言已更改，未将旧语言的译文填入表格。可查看下方全部原始结果。' : `有 ${skipped} 行在翻译期间被修改或删除，未覆盖这些单元格。可查看下方全部原始结果。`);
+        showNotice(directionConflict ? '当前翻译方向已变更。原任务的结果可在下方查看。' : `有 ${skipped} 行在翻译期间被修改或删除，未覆盖这些单元格。可查看下方全部原始结果。`);
         const container = $('result-sheets'); container.replaceChildren();
         const original = node('table'); table(original, ['原文', '上下文', '译文'], rows.map(item => [item.source_text, item.context, item.translated_text]));
         const scroll = node('div', null, 'table-scroll'); scroll.appendChild(original); container.appendChild(scroll);
@@ -576,7 +595,7 @@
     try {
       const payload = jobPayload();
       setJobBusy(true);
-      if (library && !accessManaged) await preloadResources(payload.language);
+      if (library && !accessManaged) await preloadResources(payload.language, payload.source_language);
       const job = await request('/api/jobs', {method:'POST',body:payload});
       state.activeJobId = job.id;
       state.pollGeneration = (state.pollGeneration || 0) + 1;
@@ -640,24 +659,52 @@
     clearFileSelection();
     setJobBusy(false);
   });
-  let previousLanguageName = $('language').selectedOptions[0]?.textContent || '翻译';
-  $('language').addEventListener('change', () => {
-    state.languageChanged = true;
-    if (manualGrid.hasTranslations()) {
-      showNotice('目标语言已更改；表格中的现有译文不会自动改变。');
+  let selectedSource = currentSource();
+  let selectedTarget = targetSelect.selectedOptions[0];
+  function changeDirection(source, requestedTarget) {
+    const targets = targetsFor(source);
+    const target = targets.find(option => option.value === requestedTarget) || targets[0];
+    const sourceChanged = source !== selectedSource;
+    const targetChanged = target !== selectedTarget;
+    if (!sourceChanged && !targetChanged) return;
+    const configOpen = configPanel && !configPanel.hidden;
+    if (targetChanged && configOpen && promptsDirty() && !window.confirm('提示词有未保存的修改，确定切换语言吗？')) {
+      if (sourceSelect) sourceSelect.value = selectedSource;
+      targetSelect.value = selectedTarget.value;
+      return;
     }
-    const current = $('language').selectedOptions[0]?.textContent || '翻译';
+    if (sourceChanged) {
+      sourceSelect.value = source;
+      targetSelect.replaceChildren(...targets);
+    }
+    targetSelect.value = target.value;
+    state.directionChanged = true;
     for (const sheet of state.upload?.sheets || []) {
-      if (sheet.newName === previousLanguageName) sheet.newName = current;
+      if (sourceChanged) {
+        sheet.sources.set(selectedSource, sheet.source);
+        sheet.source = sheet.sources.get(source) ?? guessSourceColumn(sheet.columns, source);
+      }
+      if (targetChanged && sheet.newName === selectedTarget.textContent) sheet.newName = target.textContent;
+      if (targetChanged && sourceSelect) sheet.targetColumn = '';
     }
-    const name = $('sheet-list').querySelector('.target-name');
-    if (name) name.value = state.activeSheet.newName;
+    if (state.upload) renderMapping(state.activeSheet);
+    if (sourceChanged && manualGrid.hasContent()) {
+      showNotice(source === 'english' ? '请在原文列粘贴校对后的英文，并保留每行的上下文。' : '请核对原文列和上下文与本次输入语言一致。');
+    } else if (targetChanged && manualGrid.hasTranslations()) {
+      showNotice('目标语言已更改，请确认表格中已有的译文。');
+    }
+    selectedSource = source;
+    selectedTarget = target;
+    resourcePreloads.clear();
+    if (targetChanged && configOpen) loadPrompts();
+    library?.directionChanged();
+    if (knowledgeStatus) preloadResources(target.value, source).catch(() => {});
     syncTranslationControls();
-    previousLanguageName = current;
-  });
-  window.addEventListener('pagehide', () => resourcePreloads.clear());
+  }
+  sourceSelect?.addEventListener('change', () => changeDirection(currentSource(), targetSelect.value));
+  targetSelect.addEventListener('change', () => changeDirection(currentSource(), targetSelect.value));
   window.addEventListener('pageshow', event => {
-    if (event.persisted && knowledgeStatus) preloadResources($('language').value).catch(() => {});
+    if (event.persisted && knowledgeStatus) preloadResources(targetSelect.value, currentSource()).catch(() => {});
   });
-  if (knowledgeStatus) preloadResources($('language').value).catch(() => {});
+  if (knowledgeStatus) preloadResources(targetSelect.value, currentSource()).catch(() => {});
 })();

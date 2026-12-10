@@ -71,7 +71,8 @@ class KnowledgeManagementTests(unittest.TestCase):
         self.assertEqual(self.client.get(url).status_code, 403)
         self.members.execute.return_value.data = [{'can_edit': False}]
         table = self.db.client.table.return_value
-        page = table.select.return_value.eq.return_value.eq.return_value.eq.return_value.order.return_value.limit.return_value
+        scoped = table.select.return_value.eq.return_value.eq.return_value.eq.return_value.eq.return_value
+        page = scoped.order.return_value.limit.return_value
         page.execute.return_value.data = [{'id': 'a', 'status': 'active'}]
         following = page.gt.return_value
         following.execute.side_effect = [SimpleNamespace(data=[{'id': 'b', 'status': 'archived'}]), SimpleNamespace(data=[])]
@@ -87,7 +88,8 @@ class KnowledgeManagementTests(unittest.TestCase):
         self.assertEqual(self.client.get(url).status_code, 403)
         self.members.execute.return_value.data = [{'can_edit': False}]
         table = self.db.client.table.return_value
-        scoped = table.select.return_value.eq.return_value.eq.return_value
+        source_filter = table.select.return_value.eq.return_value
+        scoped = source_filter.eq.return_value.eq.return_value
         page = scoped.eq.return_value.order.return_value.limit.return_value
         item = {'id': 'a', 'status': 'archived', 'string_key': 'inventory.favorite'}
         page.execute.return_value.data = [item]
@@ -96,6 +98,7 @@ class KnowledgeManagementTests(unittest.TestCase):
         self.assertEqual(result.status_code, 200, result.text)
         self.assertFalse(result.json['editable'])
         self.assertEqual(result.json['rows'], [item])
+        source_filter.eq.assert_called_with('source_language', 'chinese')
         scoped.eq.assert_called_with('kind', 'memory')
         self.assertEqual(self.client.get(PREFIX + 'memory/snapshot?language=english').status_code, 400)
 
@@ -148,6 +151,23 @@ class KnowledgeManagementTests(unittest.TestCase):
         self.assertEqual(response.status_code, 500)
         self.assertNotIn('private database details', response.text)
         self.assertEqual([name for name, _ in self.calls], ['knowledge_import_matches'])
+
+    def test_s06_management_scope_includes_source_and_binds_import_confirmation(self):
+        root = '/api/projects/s06/knowledge/terms/'
+        direction = {'language': 'german', 'source_language': 'english'}
+        query = '?language=german&source_language=english'
+        self.assertEqual(self.client.get(root + 'entries' + query).status_code, 200)
+        self.assertEqual(self.calls[-1][1]['p_source_language'], 'english')
+
+        preview = self.client.post(root + 'import/preview', headers=self.csrf,
+                                   json={**direction, 'paste': 'Battle Pass\tKampfpass'})
+        self.assertEqual(preview.status_code, 200, preview.text)
+        self.assertEqual(self.calls[-1][1]['p_source_language'], 'english')
+        plan = {'language': 'german', 'plan_id': preview.json['plan_id']}
+        self.assertEqual(self.client.post(root + 'import', headers=self.csrf, json=plan).status_code, 400)
+        result = self.client.post(root + 'import', headers=self.csrf, json={**plan, **direction})
+        self.assertEqual(result.json, {'count': 1, 'skipped': 0})
+        self.assertEqual(self.calls[-1][1]['p_source_language'], 'english')
 
     def test_file_column_mapping_and_filtered_export_preserve_text(self):
         file = {'file': (io.BytesIO('原文,译文,场景,备注\n=1+2,نص,商店,说明\n'.encode()), 'words.csv')}

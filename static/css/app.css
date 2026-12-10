@@ -298,6 +298,7 @@ input:not([type=file]):not([type=checkbox]):not([type=radio]), select, textarea 
 input[type=checkbox], progress { accent-color: var(--accent); }
 input[type=file] { font-size: .8125rem; }
 textarea { resize: vertical; line-height: 1.6; }
+.language-controls { display: flex; flex-wrap: wrap; gap: .75rem 1rem; }
 .language-label { display: flex; flex: none; align-items: center; gap: .75rem; color: var(--secondary); }
 .language-label select { min-width: 9rem; width: auto; }
 
@@ -596,6 +597,7 @@ textarea:not(.manual-cell-editor) {
   .project-card { min-height: 7.25rem; padding: .75rem; }
   .project-icon { width: 3.25rem; height: 3.25rem; border-radius: .75rem; }
   .workspace-heading { flex-direction: column; align-items: stretch; gap: .75rem; }
+  .language-controls { flex-direction: column; }
   .language-label { justify-content: space-between; }
   .panel { padding: 1rem; }
   .translation-heading { margin-bottom: 1rem; }

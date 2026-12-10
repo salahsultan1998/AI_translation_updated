@@ -47,6 +47,7 @@ class TranslationApiTests(unittest.TestCase):
         self.term = {'id': '20000000-0000-0000-0000-000000000001', 'kind': 'terms',
                      'source': '领取', 'target': 'Claim', 'note': '', 'scene': '', 'string_key': '', 'verified': False,
                      'status': 'active'}
+        self.knowledge_rows = {('chinese', 'english'): [self.term]}
         self.reference_reads = 0
         self.glossary_member = [{'can_edit': True}]
         self.export_snapshots = {
@@ -58,6 +59,7 @@ class TranslationApiTests(unittest.TestCase):
                 {'source': '奖励已领取', 'target': 'Reward claimed', 'scene': '奖励', 'note': '', 'string_key': 'reward.claimed'},
             ]},
         }
+        self.direction_exports = {}
         self.api = self.enterContext(TestClient(http_api.app))
         self.web = create_app({'TESTING': True, 'SECRET_KEY': 'test', 'STORAGE_ROOT': storage})
         self.browser = self.web.test_client()
@@ -80,7 +82,7 @@ class TranslationApiTests(unittest.TestCase):
         method, path = request.method, request.url.path
         if path == '/prompt_configs':
             self.assertEqual(request.url.params['project_id'], 'eq.s06')
-            self.assertEqual(request.url.params['target_language'], 'eq.english')
+            self.assertIn(request.url.params['target_language'], {'eq.english', 'eq.german', 'eq.french'})
             if method == 'PATCH':
                 self.prompts['system'] = {'content': json.loads(request.content)['content'], 'version': 2}
                 return httpx.Response(200, json=[self.prompts['system']])
@@ -95,12 +97,16 @@ class TranslationApiTests(unittest.TestCase):
             return httpx.Response(200, json=1)
         if path == '/rpc/knowledge_export_snapshot':
             data = json.loads(request.content)
-            self.assertEqual((data['p_game'], data['p_language']), ('s06', 'english'))
-            return httpx.Response(200, json=self.export_snapshots[data['p_kind']])
+            self.assertEqual(data['p_game'], 's06')
+            scope = (data['p_source_language'], data['p_language'], data['p_kind'])
+            snapshot = (self.export_snapshots[data['p_kind']] if scope[:2] == ('chinese', 'english')
+                        else self.direction_exports.get(scope, {'version': 'v1', 'updated_at': None, 'entries': []}))
+            return httpx.Response(200, json=snapshot)
         self.assertEqual(path, '/knowledge_entries')
         if request.url.params.get('offset') in (None, '0'):
             self.reference_reads += 1
-            return httpx.Response(200, json=[self.term])
+            scope = tuple(request.url.params[key].removeprefix('eq.') for key in ('source_language', 'target_language'))
+            return httpx.Response(200, json=self.knowledge_rows.get(scope, []))
         return httpx.Response(200, json=[])
 
     def test_glossary_exports_all_active_terms_with_read_only_api_account(self):
@@ -144,6 +150,83 @@ class TranslationApiTests(unittest.TestCase):
             'game_id': 'S06', 'target_language': 'English', 'texts': list(rows),
             'batch_size': 10, 'use_smart_budget': True, 'validate': True,
         })
+
+    def test_s06_source_scopes_exports_translation_and_web_retry(self):
+        headers = {'X-API-Key': 'test-key'}
+        body = {'game_id': 'S06', 'target_language': 'German'}
+        row = {'source_text': 'Battle PASS{1}', 'context': 'Rewards'}
+        for source_language, term, memory in (('chinese', 'Alter Begriff', 'Alte Erinnerung'),
+                                              ('english', 'Kampfpass', 'Kampfpass freigeschaltet{1}')):
+            term_source = 'Battle' if source_language == 'chinese' else 'Battle Pass'
+            entry = {'source': term_source, 'target': term, 'note': '', 'scene': ''}
+            history = {**entry, 'source': row['source_text'], 'target': memory, 'string_key': '', 'scene': 'Rewards'}
+            self.knowledge_rows[source_language, 'german'] = [
+                {**self.term, **entry}, {**self.term, **history, 'kind': 'memory'},
+            ]
+            for kind, data in (('terms', entry), ('memory', history)):
+                self.direction_exports[source_language, 'german', kind] = {
+                    'version': 'v3', 'updated_at': '2026-12-01T10:00:00+00:00', 'entries': [data],
+                }
+
+        expected = {'chinese': ('Alter Begriff', 'Alte Erinnerung'),
+                    'english': ('Kampfpass', 'Kampfpass freigeschaltet{1}')}
+        for source_language in ('chinese', 'english'):
+            direction = {**body, **({'source_language': ' English '} if source_language == 'english' else {})}
+            for endpoint, field, target in zip(('glossary', 'history'), ('terms', 'history'), expected[source_language]):
+                response = self.api.post(f'/v1/{endpoint}', headers=headers, json=direction)
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual([item['target'] for item in response.json()[field]], [target])
+                expected_source = 'english' if source_language == 'english' else None
+                self.assertEqual(response.json().get('source_language'), expected_source)
+
+        def model(rows, _prompt, _language, references, settings):
+            source_language = settings['source_language']
+            for target in expected[source_language]:
+                self.assertIn(target, references)
+            other_language = 'chinese' if source_language == 'english' else 'english'
+            for target in expected[other_language]:
+                self.assertNotIn(target, references)
+            return [{'row_id': row_id, 'translated_text': 'Übersetzt{1}'} for row_id, _, _ in rows]
+
+        with patch.object(translation, '_call_model', side_effect=model) as provider:
+            for options in ({}, {'source_language': 'english'}, {}):
+                response = self.api.post('/v1/translate', headers=headers, json={**body, **options, 'texts': [row]})
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(response.json().get('source_language'), options.get('source_language'))
+            self.assertEqual(self.reference_reads, 2)
+            created = self.browser.post('/api/jobs', headers=self.csrf, json={
+                'project_id': 's06', 'language': 'german', 'source_language': 'english', 'manual_rows': [row],
+            })
+            self.assertEqual(created.status_code, 202, created.text)
+            self.assertEqual(created.json['source_language'], 'english')
+            job_path = '/api/jobs/' + created.json['id']
+            store = self.web.extensions['jobs']
+            claimed = store.claim('worker')
+            self.assertEqual(claimed['id'], created.json['id'])
+            self.assertTrue(store.fail(claimed['id'], 'worker', 'retry test'))
+            self.assertEqual(self.browser.post(job_path + '/retry', headers=self.csrf).status_code, 202)
+            self.assertTrue(process_one(store))
+            finished = self.browser.get(job_path).json
+            self.assertEqual((finished['status'], finished['source_language']), ('completed', 'english'))
+            self.assertEqual(provider.call_args.args[-1]['source_language'], 'english')
+
+        for source_language, targets in expected.items():
+            preloaded = self.browser.post('/api/projects/s06/knowledge/preload', headers=self.csrf, json={
+                'language': 'german', 'source_language': source_language, 'include_lists': True,
+            })
+            self.assertEqual(preloaded.status_code, 200, preloaded.text)
+            libraries = preloaded.json['libraries']
+            self.assertEqual((libraries['terms'][0]['target'], libraries['memory'][0]['target']), targets)
+
+        for endpoint, field in (('glossary', 'terms'), ('history', 'history')):
+            empty = self.api.post(f'/v1/{endpoint}', headers=headers, json={**body, 'target_language': 'french',
+                                                                            'source_language': 'english'})
+            self.assertEqual((empty.status_code, empty.json()[field]), (200, []))
+        for endpoint in ('translate', 'glossary', 'history'):
+            for game, target in (('s06', 'english'), ('sawa', 'arabic')):
+                response = self.api.post(f'/v1/{endpoint}', headers=headers, json={'game_id': game,
+                    'target_language': target, 'source_language': 'english', 'texts': [row]})
+                self.assertEqual(response.status_code, 400, response.text)
 
     def test_api_preserves_old_contract_and_uses_latest_web_configuration(self):
         row = {'id': 'svn_12', 'source_text': ' 领取{1} ', 'context': 'Button'}

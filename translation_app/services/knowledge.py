@@ -93,12 +93,13 @@ def paste_rows(text):
 
 
 class KnowledgeStore:
-    def __init__(self, db, game, language, kind, *, editable=None):
+    def __init__(self, db, game, language, kind, *, editable=None, source_language='chinese'):
         if kind not in KINDS:
             raise ValueError('知识库类型无效。')
         self.db, self.game, self.kind = db, game, kind
         self.editable = editable
-        self.scope = {'p_game': game, 'p_language': language, 'p_kind': kind}
+        self.scope = {'p_game': game, 'p_language': language, 'p_kind': kind,
+                      'p_source_language': source_language}
 
     def require_access(self, edit=False):
         can_edit = access(self.db.client, self.game) if self.editable is None else self.editable
@@ -127,7 +128,8 @@ class KnowledgeStore:
             check_cancelled(settings or {})
             query = (self.db.client.table('knowledge_entries')
                      .select('id,source,target,scene,string_key,note,status,origin,verified,version,updated_at')
-                     .eq('game_id', self.game).eq('target_language', self.scope['p_language'])
+                     .eq('game_id', self.game).eq('source_language', self.scope['p_source_language'])
+                     .eq('target_language', self.scope['p_language'])
                      .eq('kind', self.kind).order('id').limit(1000))
             if active_only:
                 query = query.eq('status', 'active')

@@ -17,7 +17,7 @@ from .auth_config import auth_enabled, workspace_access_enabled
 from .services import translation
 from .services.database import ProjectDatabase
 from .services.knowledge import KnowledgeError, KnowledgeStore
-from .services.projects import get_project, list_languages, list_projects, validate_selection
+from .services.projects import list_languages, list_projects, validate_direction
 from .services.prompt_editor import PromptUnavailable, prompt_settings, read_prompts
 from .services.settings import DEFAULT_BATCH_SIZE, translation_settings
 from .services.supabase_auth import SupabaseAuth
@@ -42,6 +42,7 @@ class TextRow(BaseModel):
 class GlossaryRequest(BaseModel):
     game_id: str
     target_language: str
+    source_language: str = 'chinese'
 
 
 class TranslateRequest(GlossaryRequest):
@@ -89,7 +90,7 @@ def _access_token(api_key, authorization, database_enabled, options):
     raise HTTPException(401, '请提供有效的 API Key 或 Supabase Bearer Token')
 
 
-def _selection(game_id, language):
+def _selection(game_id, language, source_language):
     game = game_id.strip().casefold()
     if not game:
         raise ValueError('项目不存在或未启用')
@@ -100,7 +101,7 @@ def _selection(game_id, language):
     language = language.strip().casefold()
     for info in list_languages(project['id']):
         if language in {info['id'].casefold(), info['database_name'].strip().casefold()}:
-            return project['id'], info['id']
+            return validate_direction(project['id'], info['id'], source_language)
     raise ValueError('该项目不支持此语言')
 
 
@@ -110,8 +111,10 @@ def _translate(request, api_key, authorization, cancelled):
     settings = {'_cancel_event': cancelled}
     token = _access_token(api_key, authorization, enabled, settings)
     try:
-        project, language = _selection(request.game_id, request.target_language)
+        project, language, source_language = _selection(request.game_id, request.target_language,
+                                                       request.source_language)
         settings.update(translation_settings(request.model_dump(exclude={'texts'})))
+        settings['source_language'] = source_language
         rows = [(index, item.source_text, (item.context or '').strip())
                 for index, item in enumerate(request.texts) if item.source_text.strip()]
         if not rows:
@@ -122,19 +125,22 @@ def _translate(request, api_key, authorization, cancelled):
     check_cancelled(settings)
     database = ProjectDatabase(token) if enabled else None
     if enabled and workspace_access_enabled():
-        WorkspaceAccess.load(database.client).require(get_project(project))
+        WorkspaceAccess.load(database.client).require(project)
         database = ProjectDatabase.for_server()
         settings['_workspace_access'] = True
-    settings.update(prompt_settings(read_prompts(project, language, database)), access_token=token)
-    translated = translation.translate_rows(rows, project, language, settings)
+    settings.update(prompt_settings(read_prompts(project['id'], language['id'], database)), access_token=token)
+    translated = translation.translate_rows(rows, project['id'], language['id'], settings)
     items = []
     for index, source, _ in rows:
         item = request.texts[index]
         items.append({'id': item.id if item.id is not None else str(index), 'source_text': source,
                       'translated_text': translated[index], 'context': item.context, 'issues': []})
-    return {'game_id': request.game_id, 'target_language': request.target_language, 'model': settings['model'],
-            'count': len(items), 'elapsed_ms': int((time.perf_counter() - started) * 1000),
-            'translations': items, 'is_valid': True, 'issues': []}
+    result = {'game_id': request.game_id, 'target_language': request.target_language, 'model': settings['model'],
+              'count': len(items), 'elapsed_ms': int((time.perf_counter() - started) * 1000),
+              'translations': items, 'is_valid': True, 'issues': []}
+    if 'source_language' in request.model_fields_set:
+        result['source_language'] = source_language
+    return result
 
 
 def _knowledge_export(request, api_key, authorization, cancelled, kind):
@@ -143,8 +149,8 @@ def _knowledge_export(request, api_key, authorization, cancelled, kind):
     if not token:
         raise HTTPException(403, '知识库导出需要启用 Supabase 登录权限')
     try:
-        project_id, language_id = _selection(request.game_id, request.target_language)
-        project, language = validate_selection(project_id, language_id)
+        project, language, source_language = _selection(request.game_id, request.target_language,
+                                                       request.source_language)
     except ValueError as error:
         raise HTTPException(400, str(error)) from None
     if project['direct']:
@@ -153,14 +159,18 @@ def _knowledge_export(request, api_key, authorization, cancelled, kind):
     database = ProjectDatabase(token)
     editable = WorkspaceAccess.load(database.client).knowledge(project, kind) if workspace_access_enabled() else None
     store = KnowledgeStore(database, project['database_id'].strip().lower(),
-                           language['database_name'].strip().lower(), kind, editable=editable)
+                           language['database_name'].strip().lower(), kind, editable=editable,
+                           source_language=source_language)
     store.require_access()
     check_cancelled(settings)
     snapshot = store.export_snapshot()
     entries = snapshot['entries']
     key = 'history' if kind == 'memory' else 'terms'
-    return {'game_id': project_id, 'target_language': language_id, 'count': len(entries), key: entries,
-            'version': snapshot['version'], 'updated_at': snapshot['updated_at']}
+    result = {'game_id': project['id'], 'target_language': language['id'], 'count': len(entries), key: entries,
+              'version': snapshot['version'], 'updated_at': snapshot['updated_at']}
+    if 'source_language' in request.model_fields_set:
+        result['source_language'] = source_language
+    return result
 
 
 async def _export_knowledge(request, x_api_key, authorization, kind):

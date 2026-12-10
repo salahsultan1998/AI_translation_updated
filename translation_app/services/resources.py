@@ -145,7 +145,8 @@ def _load_rows(project, language, settings, *, client=None, refresh=False):
     game = project['database_id'].lower().strip()
     lang = language['database_name'].lower().strip()
     path = _version_path(game, settings)
-    scope = (str(path), lang, anonymous, _fingerprint(token or ''), 'knowledge-v3',
+    scope = (str(path), settings.get('source_language', 'chinese'), lang, anonymous,
+             _fingerprint(token or ''), 'knowledge-v4',
              bool(settings.get('_workspace_access')))
     disk_key = _fingerprint(json.dumps(scope))
     if not ttl:
@@ -262,7 +263,8 @@ def _fetch_rows(game, lang, token, anonymous, settings, client=None):
         offset = len(rows)
         response = (client.table('knowledge_entries')
                     .select('id,kind,source,target,note,scene,string_key,status,origin,verified,version,updated_at')
-                    .eq('game_id', game).eq('target_language', lang)
+                    .eq('game_id', game).eq('source_language', settings.get('source_language', 'chinese'))
+                    .eq('target_language', lang)
                     .order('id').range(offset, offset + page_size - 1).execute())
         page = response.data or []
         if not page:
