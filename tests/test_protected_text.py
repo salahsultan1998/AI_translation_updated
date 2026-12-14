@@ -103,7 +103,7 @@ class ProtectedTextTests(unittest.TestCase):
             '<!--Hidden content-->Leaderboard', '<?xml version="1.0"?>Leaderboard', '<!DOCTYPE html>Leaderboard',
             '<![CDATA[Leaderboard]]>', '<!--Unterminated Leaderboard',
             'Leaderboard {rank}', 'Leaderboard %1$s', 'Leaderboard #n', 'Leaderboard #C[image]',
-            'Leaderboard #cFFAACC', 'Leaderboard\\n', 'Leaderboard\n', 'Leader\u2067board',
+            'Leaderboard #cFFAACC', 'Leaderboard\\n', 'Leader\u2067board',
             'Leaderboard %1$', 'Leaderboard {}', 'Leaderboard }',
         ):
             with self.subTest(target=target), self.assertRaises(ProtectionError):
@@ -116,11 +116,14 @@ class ProtectedTextTests(unittest.TestCase):
         with self.assertRaisesRegex(ProtectionError, '新增'):
             validate_protected(source, '<color=#FF0000>Claim {count}</color></color>')
 
-    def test_actual_literal_and_crlf_line_breaks_are_distinct(self):
+    def test_actual_line_breaks_may_be_reflowed(self):
+        validate_protected('一\r\n二\n三\r四', 'One two three four')
+        validate_protected('一 二 三 四', 'One\nTwo\r\nThree\rFour')
+
+    def test_literal_line_break_controls_are_still_required(self):
         source = '一\\n二\r\n三\n四'
-        validate_protected(source, 'One\\nTwo\r\nThree\nFour')
-        validate_protected(source, 'One\r\nTwo\\nThree\nFour')
-        with self.assertRaises(ProtectionError):
+        validate_protected(source, 'One\\nTwo three four')
+        with self.assertRaisesRegex(ProtectionError, '缺少'):
             validate_protected(source, 'One\nTwo\nThree\nFour')
 
     def test_raw_output_validation_preserves_payload_but_rejects_extra_code(self):

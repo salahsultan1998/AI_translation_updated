@@ -17,7 +17,8 @@ _TOKENS = re.compile(r"""
     | (?P<literal>%%|(?<![A-Za-z0-9_])(?:XXX|xxxxx)(?![A-Za-z0-9_]))
     | (?P<declaration><!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<![A-Za-z][^<>]*>|<\?[\s\S]*?\?>)
     | (?P<tag>(?<!<)</?[A-Za-z_][A-Za-z0-9_.:-]*(?=[\s=/ >])(?:[^<>\r\n"']|"[^"\r\n]*"|'[^'\r\n]*')*>)
-    | (?P<break>\r\n|[\r\n\t]|\\[nrt\\])
+    | (?P<line_break>\r\n|[\r\n])
+    | (?P<break>\t|\\[nrt\\])
     | (?P<direction>[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069])
     | (?P<malformed_tag>(?<!<)</?[A-Za-z_][^<>\r\n]*(?:>|$)|<!|<\?)
     | (?P<malformed_control>\#[A-Za-z]\[|\$\{|\{\{|\{(?=[A-Za-z0-9_])|%[1-9][0-9]*\$)
@@ -40,11 +41,11 @@ def visible_text(text, *, control_separator=''):
 
 
 def validate_protected(source, target):
-    """Require the translation to preserve the source's exact game controls."""
+    """Require the translation to preserve game controls and allow line breaks to reflow."""
     if _MARKER_PREFIX.search(target) and not _MARKER_PREFIX.search(source):
         raise ProtectionError('最终文本含有未还原的保护标记')
-    source_counts = Counter(match[0] for match in _TOKENS.finditer(source))
-    target_counts = Counter(match[0] for match in _TOKENS.finditer(target))
+    source_counts = Counter(match[0] for match in _TOKENS.finditer(source) if match.lastgroup != 'line_break')
+    target_counts = Counter(match[0] for match in _TOKENS.finditer(target) if match.lastgroup != 'line_break')
     if target_counts - source_counts:
         raise ProtectionError('译文新增或重复了游戏控制符')
     if source_counts - target_counts:

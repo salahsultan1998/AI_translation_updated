@@ -24,7 +24,8 @@ from .spreadsheets import read_mapped_rows, write_translations
 
 _PROTECTED_INSTRUCTIONS = (
     "Keep each game's tags, placeholders and controls exactly as written, including their counts, "
-    "attributes, nesting and line breaks. Keep unnumbered arguments in order. Named or numbered "
+    "attributes and nesting. Preserve literal game controls such as #n and \\n. Actual line breaks "
+    "may be adjusted for readability. Keep unnumbered arguments in order. Named or numbered "
     "arguments may move with the target language's grammar if their meaning and tag scope stay intact. "
     "When a placeholder is part of a game identifier such as S{1} or VIP{level}, keep the entire "
     "identifier together and position it with its translated label. Do not add new tags or placeholders."

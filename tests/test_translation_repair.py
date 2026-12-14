@@ -98,6 +98,20 @@ class TranslationRepairTests(unittest.TestCase):
         self.assertEqual(result, {0: expected})
         self.assertEqual(post.call_count, 1)
 
+    def test_reflowing_line_breaks_does_not_trigger_repair(self):
+        source = '规则说明:\n1.挑战进\n度将重置。\n2.领取{count}枚金币。'
+        expected = 'Rules:\n1. Challenge progress resets.\n2. Claim {count} coins.'
+
+        def draft(data):
+            [row] = self.source_rows(data)
+            self.assertEqual(row['source_text'], source)
+            return self.reply((row['row_id'], expected))
+
+        post = self.mock_model(draft)
+        result = translation.translate_rows([(0, source, '')], 'direct', 'english', {})
+        self.assertEqual(result, {0: expected})
+        self.assertEqual(post.call_count, 1)
+
     def test_only_failed_rows_are_retranslated_using_original_draft_and_terms(self):
         source = '领取 <b>{count}</b> 枚金币'
         invalid = 'Claim coins'

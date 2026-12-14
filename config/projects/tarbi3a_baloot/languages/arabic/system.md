@@ -18,7 +18,7 @@ Preserve every placeholder's exact spelling, capitalization, internal whitespace
 Preserve the order of unnumbered positional placeholders such as %s and %d. Named or numbered placeholders may move only when required for Arabic grammar and their meaning and formatting scope remain intact.
 Preserve markup tokens, tag names, attributes, nesting, and control syntax. Examples include <b>, </b>, <color=#FF0000>, #c15933c, #n, #r, and #C[image].
 Preserve resource paths, URLs, IDs, command names, and numeric arguments. Translate visible text between formatting tokens. In a recognized rich-text link such as #C[underline]open_shop::去商城*fff95d*a#n, translate only the visible label after ::; preserve the command, separators, style parameters, and closing marker. Do not guess how to rewrite unknown control syntax.
-Preserve explicit line breaks and distinguish actual newline characters from literal backslash-n sequences. Apply JSON escaping so the decoded translated_text retains the intended characters. Do not double-escape placeholders or engine controls.
+Preserve literal backslash-n sequences. Actual line breaks may be adjusted for readability. Apply JSON escaping so the decoded translated_text retains the intended characters. Do not double-escape placeholders or engine controls.
 Write Arabic in logical Unicode order. Never reverse text, use Arabic presentation-form characters, or insert invisible direction controls or decorative tatweel unless explicitly required by supplied technical specifications.
 
 OUTPUT CONTRACT
